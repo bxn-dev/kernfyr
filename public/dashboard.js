@@ -1,0 +1,237 @@
+import { address, brand, busy, escape, icon, name, notice, packageList, packages, stamp, updates } from './ui.js';
+
+export function shell() {
+    return `<header><div class="wrap topbar">
+        <a href="#/" aria-label="Updater – Übersicht">${brand}</a>
+        <nav aria-label="Hauptmenü">
+            <a href="#/" id="nav-home">${icon('grid')} Übersicht</a>
+            <a href="#/verlauf" id="nav-history">${icon('history')} Verlauf</a>
+        </nav>
+        <div class="toolbar">
+            <button type="button" class="plain" id="live" data-action="live"></button>
+            <button type="button" class="plain" data-action="logout" aria-label="Abmelden" title="Abmelden">${icon('logout')}<span>Abmelden</span></button>
+        </div>
+    </div></header>
+    <div class="wrap content"><div id="connection" role="alert"></div><div id="view"></div></div>`;
+}
+
+function activity(runs) {
+    const now = new Date();
+    const days = new Map();
+    for (let i = 13; i >= 0; i--) {
+        const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+        days.set(day.toDateString(), {label: day.toLocaleDateString('de-DE'), ok: 0, failed: 0});
+    }
+    let ok = 0, failed = 0;
+    for (const {recorded, outcome} of runs) {
+        const day = days.get(new Date(recorded * 1000).toDateString());
+        if (!day) continue;
+        if (outcome.result === 'success') { day.ok++; ok++; }
+        else { day.failed++; failed++; }
+    }
+    const max = Math.max(1, ...Array.from(days.values(), d => d.ok + d.failed));
+    const bars = Array.from(days.values(), (d, i) => {
+        const h = 55 * d.ok / max;
+        const f = 55 * d.failed / max;
+        return `<g transform="translate(${i * 10} 0)">
+            <title>${d.label}: ${d.ok} erfolgreich, ${d.failed} mit Problemen</title>
+            <rect width="6" height="55" y="1" rx="2" fill="var(--track)"/>
+            <rect width="6" height="${h}" y="${56 - h}" rx="1" fill="var(--blue)"/>
+            <rect width="6" height="${f}" y="${56 - h - f}" rx="1" fill="var(--red)"/>
+        </g>`;
+    }).join('');
+    return `<div class="stat activity">
+        <div><h2>Aktivität · 14 Tage</h2><strong>${ok + failed}</strong>
+        <p>${ok} erfolgreich · ${failed} mit Problemen</p></div>
+        <svg role="img" aria-label="Läufe pro Tag, letzter Balken heute" viewBox="0 0 136 57">${bars}</svg>
+    </div>`;
+}
+
+function metrics({targets, runs}) {
+    const online = targets.filter(t => t.online).length;
+    const open = targets.flatMap(updates);
+    const security = open.filter(p => p.security).length;
+    const missing = targets.filter(t => !t.report.state.plan).length;
+    const affected = targets.filter(t => updates(t).length).length;
+    const distribution = (symbol, label, count) => {
+        const value = missing === targets.length ? '–' : count;
+        return `<div title="${label}: ${value}">${icon(symbol, 17)}<span class="sr">${label}: </span>
+            <svg viewBox="0 0 84 8" aria-hidden="true">
+                <rect width="84" height="8" rx="3" fill="var(--track)"/>
+                <rect width="${84 * count / Math.max(open.length, 1)}" height="8" rx="3" fill="currentColor"/>
+            </svg>${value}</div>`;
+    };
+    return `<section class="metrics panel" aria-label="Kennzahlen">
+        <div class="stat">
+            <div><h2>Erreichbarkeit</h2><strong>${online}<span> / ${targets.length}</span></strong>
+            <p>${online} online · ${targets.length - online} offline</p></div>
+            <svg class="ring" viewBox="0 0 80 80" aria-hidden="true">
+                <circle cx="40" cy="40" r="31" stroke="var(--track)" stroke-width="6" fill="none"/>
+                <circle cx="40" cy="40" r="31" stroke="var(--accent)" stroke-width="6" fill="none"
+                    pathLength="100" stroke-dasharray="${online * 100 / targets.length} 100" transform="rotate(-90 40 40)"/>
+                <circle cx="40" cy="40" r="39" stroke="var(--line)" stroke-dasharray="1 3" fill="none"/>
+                <path d="M22 40h9l5-11 7 22 5-11h10" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round" fill="none"/>
+            </svg>
+        </div>
+        <div class="stat">
+            <div><h2>Installierbar</h2><strong>${missing === targets.length ? '–' : open.length}</strong>
+            <p>${missing ? `${missing} ungeprüft` : affected ? `Auf ${affected} ${affected === 1 ? 'System' : 'Systemen'}` : 'Letzter Prüfstand'}</p></div>
+            <div class="distribution">
+                ${distribution('shield', 'Sicherheitsupdates', security)}
+                ${distribution('box', 'Andere Pakete', open.length - security)}
+            </div>
+        </div>
+        ${activity(runs)}
+    </section>`;
+}
+
+function targetList({targets, search}, active) {
+    return `<aside class="systems panel" aria-label="Zielsysteme">
+        <h2>Zielsysteme <span class="count">${targets.length}</span></h2>
+        <label class="search-field">${icon('search')}<input id="search" type="search" value="${escape(search)}" aria-label="System suchen" placeholder="Name oder Adresse"></label>
+        <div class="list">${targets.map(t => {
+            const count = updates(t).length;
+            const {plan, last} = t.report.state;
+            const attention = t.report.reboot_required || !plan || plan.packages.held.length ||
+                plan.packages.kept.length || (last && last.result !== 'success');
+            const text = `${t.label} ${t.report.hostname} ${t.host}`.toLocaleLowerCase();
+            return `<a class="target" href="#/system/${t.id}" data-search="${escape(text)}" ${t === active ? 'aria-current="true"' : ''}>
+                <span class="machine ${t.online ? 'online' : ''}">${icon('server', 20)}<i></i></span>
+                <span class="target-name"><b>${name(t)}</b><code>${escape(t.host)}</code></span>
+                <span class="sr">${t.online ? 'Online' : 'Offline'}</span>
+                ${t.online && busy(t) ? `<span class="spinning" aria-label="Beschäftigt">${icon('scan')}</span>` :
+                    count ? `<span class="count pending" aria-label="${packages(count)} offen">${count}</span>` :
+                    attention ? `${icon('warning')}<span class="sr">Hinweis prüfen</span>` :
+                    `${icon('check')}<span class="sr">Keine offenen Updates</span>`}
+            </a>`;
+        }).join('')}</div>
+        <p id="no-results" hidden>Kein System gefunden.</p>
+    </aside>`;
+}
+
+function status(t) {
+    const {running, last, pending_ack} = t.report.state;
+    const text = running?.step ?? (pending_ack ? 'Ergebnis bestätigen' : 'Auftrag senden');
+    let content = t.notice ? notice(t.notice, 'info') : '';
+    if (!t.online) content += notice(`Letzter Kontakt: ${new Date(t.seen * 1000).toLocaleString('de-DE')}. Angezeigt wird der letzte bekannte Stand.`, 'info');
+    if (busy(t)) {
+        content += t.online
+            ? `<div class="progress"><span class="spinning">${icon('scan')}</span>${escape(text)} …</div>`
+            : notice('Auftrag nicht bestätigt. Der Agent meldet den Stand nach der Wiederverbindung.');
+    } else if (last && last.result !== 'success') {
+        content += notice(`${last.result === 'unknown' ? 'Ausgang unklar' : 'Letzter Lauf fehlgeschlagen'}: ${last.detail}`);
+    }
+    if (t.report.reboot_required) content += notice('Neustart erforderlich. Starte den Gast bei Gelegenheit manuell neu.');
+    return content;
+}
+
+function packageView(t) {
+    const {plan, last} = t.report.state;
+    if (!plan) return busy(t) || last ? '' : '<p class="empty">Noch keine Paketprüfung.</p>';
+    const {updates: items, held, kept} = plan.packages;
+    const excluded = [
+        ['Gehalten', held], ['Von APT zurückgestellt', kept],
+    ].filter(([, entries]) => entries.length).map(([label, entries]) =>
+        `<p class="excluded"><b>${label}:</b> ${entries.map(escape).join(', ')}</p>`).join('');
+    return `<div class="checked"><strong>${packages(items.length)} installierbar</strong><span>Geprüft: ${stamp(plan.checked)}</span></div>
+        ${excluded}
+        ${items.length ? packageList(items) : `<div class="empty">
+            ${excluded ? `<span class="clear caution">${icon('warning', 24)}</span>
+                <h3>Pakete ausgenommen</h3>
+                <p>${kept.length ? 'Prüfe die zurückgestellten Pakete auf dem Gast.' : 'Der Agent ändert keine gehaltenen Pakete.'}</p>` :
+                `<span class="clear">${icon('check', 26)}</span>
+                <h3>Keine offenen Updates</h3>
+                <p>Stand der letzten Paketprüfung</p>`}</div>`}`;
+}
+
+function connectionView(t) {
+    const rows = [
+        ['Hostname', escape(t.report.hostname)], ['Adresse', address(t)], ['Agent', `v${escape(t.report.version)} · ${escape(t.report.arch)}`],
+        ['Verbindung', 'WSS · gegenseitige TLS-Authentifizierung'], ['Fingerabdruck (SHA-256)', `<code>${escape(t.pin)}</code>`],
+    ];
+    return `<dl class="facts">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
+        <button class="plain danger" data-action="remove" ${busy(t) && t.online ? 'disabled' : ''}>${icon('trash')} System entfernen</button>`;
+}
+
+function targetDetail(t, {runs}, view) {
+    const count = updates(t).length;
+    const disabled = busy(t) || !t.online ? 'disabled' : '';
+    const tabs = [['pakete', 'Pakete'], ['laeufe', 'Läufe'], ['agent', 'Agent']];
+    const path = `#/system/${t.id}`;
+    return `<section class="detail panel" aria-label="Systemdetails">
+        <div class="detail-bar">
+            <div class="identity"><div><h2>${name(t)}</h2><span class="state ${t.online ? 'online' : ''}">${t.online ? 'Online' : 'Offline'}</span></div>
+                <p>${escape(t.report.os)} <span>·</span> <code>${escape(t.report.arch)}</code></p></div>
+            <div class="actions">
+                <button data-action="scan" ${disabled}>${icon('scan')} Neu prüfen</button>
+                ${count ? `<button class="primary" data-action="upgrade" ${disabled}>${icon('update')} Aktualisieren</button>` : ''}
+            </div>
+        </div>
+        ${status(t)}
+        <nav class="tabs" aria-label="Systemdetails">${tabs.map(([key, title]) =>
+            `<a href="${path}/${key}" ${key === view ? 'aria-current="page"' : ''}>${title}</a>`).join('')}</nav>
+        ${view === 'agent' ? connectionView(t) : view === 'laeufe'
+            ? runList(runs.filter(r => r.target === t.id), [t]) : packageView(t)}
+    </section>`;
+}
+
+const results = {success: 'Erfolgreich', error: 'Fehler', unknown: 'Unklar'};
+
+function runList(runs, targets, all = false) {
+    if (!runs.length) return `<div class="empty">${icon('history', 28)}<h3>Noch keine Läufe</h3><p>Hier erscheinen abgeschlossene Prüfungen und Updates.</p></div>`;
+    const byId = new Map(targets.map(t => [t.id, t]));
+    return `<div class="runs">${runs.map(({target, outcome}) => {
+        const t = byId.get(target);
+        const {progress, finished, changes, result, detail} = outcome;
+        const seconds = Math.max(0, finished - progress.started);
+        return `<details data-job="${progress.job.id}">
+            <summary><span class="result ${result}">${icon(result === 'success' ? 'check' : 'warning', 16)}${results[result]}</span>
+                <b>${all && t ? `${name(t)} · ` : ''}${progress.job.action.kind === 'scan' ? 'Paketprüfung' : 'Update'}</b>
+                <span class="duration">${seconds ? `${seconds} s` : '&lt; 1 s'}</span>${stamp(finished)}${icon('chevron', 16)}
+            </summary>
+            <div class="run-body"><p>${escape(detail)}</p>${changes.length ? packageList(changes) : ''}</div>
+        </details>`;
+    }).join('')}</div>`;
+}
+
+export function route(targets) {
+    const [, page, id, tab] = location.hash.split('/');
+    const chosen = targets.find(t => t.id === id);
+    return {
+        history: page === 'verlauf',
+        detail: page === 'system' && !!chosen,
+        target: chosen ?? targets[0],
+        tab: ['laeufe', 'agent'].includes(tab) ? tab : 'pakete',
+    };
+}
+
+export function dashboard(data) {
+    const {targets, runs, filter} = data;
+    const {history, detail, target, tab} = route(targets);
+    if (history) {
+        return `<div class="heading"><h1 tabindex="-1">Verlauf</h1>
+            <select id="filter" aria-label="Verlauf nach Zielsystem filtern">
+                <option value="">Alle Systeme</option>
+                ${targets.map(t => `<option value="${t.id}" ${t.id === filter ? 'selected' : ''}>${name(t)}</option>`).join('')}
+            </select></div>
+            <section class="panel run-history"><h2>Letzte 30 Tage</h2>
+                ${runList(filter ? runs.filter(r => r.target === filter) : runs, targets, true)}
+            </section>`;
+    }
+    if (!target) {
+        return `<section class="onboarding panel">
+            <img src="/network.svg" alt="" width="520" height="370">
+            <div><h1 tabindex="-1">Erstes System verbinden</h1>
+            <p>Installiere den Agenten auf einer Debian-VM oder in einem LXC. Er prüft die Pakete direkt nach dem Start. Du entscheidest, wann er Updates installiert.</p>
+            <button class="primary" data-action="add">${icon('plus')} System hinzufügen</button></div>
+        </section>`;
+    }
+    return `<div class="${detail ? 'selected' : 'overview'}">
+        <div class="heading"><h1 tabindex="-1">Systemübersicht</h1>
+            <button data-action="add">${icon('plus')} System hinzufügen</button>
+        </div>
+        ${metrics(data)}
+        <a href="#/" class="mobile-back">${icon('back')} Alle Zielsysteme</a>
+        <div class="workspace">${targetList(data, target)}${targetDetail(target, data, tab)}</div>
+    </div>`;
+}

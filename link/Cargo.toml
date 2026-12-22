@@ -1,0 +1,17 @@
+[package]
+name = "updater-link"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+futures-util = { version = "0.3", features = ["sink"] }
+openssl = "0.10"
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-openssl = "0.6"
+tokio-tungstenite = "0.29"
+uuid.workspace = true
