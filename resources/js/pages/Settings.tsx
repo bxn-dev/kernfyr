@@ -1,6 +1,6 @@
 import { Head, Link, useForm } from '@inertiajs/react';
 import { useState } from 'react';
-import { ErrorMessage } from '@/components/Controls';
+import { ErrorMessage, productName } from '@/components/Controls';
 import { configHeaders } from '@/fleet';
 import type { Fleet } from '@/types/fleet';
 
@@ -29,7 +29,7 @@ export default function Settings({ fleet: { automation, central, config_revision
             <div className="page-title page-meta">
                 <h1>Einstellungen</h1>
                 <span>
-                    Updater v{central.version} · {central.arch}
+                    {productName} v{central.version} · {central.arch}
                 </span>
             </div>
             <form

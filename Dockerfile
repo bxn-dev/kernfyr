@@ -44,7 +44,7 @@ COPY --from=build /out/ ./
 COPY --from=assets /build/public/ public/
 COPY resources/views/ resources/views/
 COPY --chmod=755 docker/entrypoint.sh /usr/local/bin/updater
-ENV APP_NAME=Updater APP_ENV=production APP_DEBUG=false \
+ENV APP_NAME=Kernfyr APP_ENV=production APP_DEBUG=false \
     SERVER_HOST=0.0.0.0 SERVER_PORT=8000 LOG_CHANNEL=stderr \
     SESSION_DRIVER=database CACHE_STORE=database DB_CONNECTION=sqlite \
     DATABASE_URL="sqlite://storage/db.sqlite?mode=rwc&journal_mode=wal"

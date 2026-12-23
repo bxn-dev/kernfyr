@@ -317,7 +317,7 @@ export function DockerMap({
                             ))}
                         </svg>
                         <div className="hub">
-                            <img src="/mark.svg" width="23" height="23" alt="" />
+                            <img src="/kernfyr.svg" width="23" height="23" alt="" />
                             Zentrale
                         </div>
                         {nodes.map((machine) => (

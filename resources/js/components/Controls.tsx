@@ -1,11 +1,13 @@
 import { createContext, useContext, useEffect, useId, useRef, type ReactNode } from 'react';
 import { Icon, type SymbolName } from './Icon';
 
+export const productName = 'Kernfyr';
+
 export function Brand() {
     return (
         <span className="brand">
-            <img src="/mark.svg" alt="" width="31" height="31" />
-            Updater
+            <img src="/kernfyr.svg" alt="" width="31" height="31" />
+            {productName}
         </span>
     );
 }

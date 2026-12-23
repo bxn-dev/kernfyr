@@ -87,7 +87,7 @@ if ! "$tmp/agent" check "$listen"; then
 fi
 cat > "$tmp/unit" <<EOF
 [Unit]
-Description=Updater APT agent
+Description=Kernfyr Agent
 Wants=network-online.target
 After=network-online.target
 

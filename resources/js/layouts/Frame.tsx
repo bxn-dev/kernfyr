@@ -1,6 +1,6 @@
 import { Link, router, usePage, usePoll } from '@inertiajs/react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Brand, ConnectionIssue, ConnectionWarning, WaitingForAgent } from '@/components/Controls';
+import { Brand, ConnectionIssue, ConnectionWarning, productName, WaitingForAgent } from '@/components/Controls';
 import { Icon } from '@/components/Icon';
 import { busy, jobTitle, name, results } from '@/fleet';
 import type { Fleet, Run } from '@/types/fleet';
@@ -116,7 +116,7 @@ export default function Frame({ children }: { children: ReactNode }) {
                             Zum Inhalt
                         </a>
                         <header className="masthead">
-                            <Link href="/" className="home" aria-label="Updater · Systeme">
+                            <Link href="/" className="home" aria-label={`${productName} · Systeme`}>
                                 <Brand />
                             </Link>
                             <nav aria-label="Hauptnavigation">

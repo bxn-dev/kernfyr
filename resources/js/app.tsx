@@ -1,5 +1,6 @@
 import '../css/app.css';
 import { createInertiaApp, router } from '@inertiajs/react';
+import { productName } from '@/components/Controls';
 import Frame from '@/layouts/Frame';
 
 // On plain LAN HTTP Inertia has no Web Crypto key to revoke on logout.
@@ -26,7 +27,7 @@ window.addEventListener('pageshow', (event) => {
 
 void createInertiaApp({
     serverHead: true,
-    title: (title) => (title ? `${title} · Updater` : 'Updater'),
+    title: (title) => (title ? `${title} · ${productName}` : productName),
     progress: { color: '#ff613b' },
     layout: () => Frame,
 });
