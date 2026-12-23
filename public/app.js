@@ -1,5 +1,6 @@
 import { dashboard, route, shell } from './dashboard.js';
-import { confirmCompose, confirmRemoval, confirmUpdate, credentials, enrollment, install, loopback } from './forms.js';
+import { addPackage, confirmCompose, confirmRemoval, confirmUpdate, credentials, deploy, enrollment, install, installation, loopback } from './forms.js';
+import { automationEdit, confirmDelete, groupEditor, ruleEditor, settings, setupRule } from './planner.js';
 import { busy, escape, icon } from './ui.js';
 
 const app = document.querySelector('#app');
@@ -13,6 +14,7 @@ let local = loopback();
 let originButton;
 let notifyTimer;
 let timer;
+let lookup;
 
 function notify(text) {
     clearTimeout(notifyTimer);
@@ -49,6 +51,7 @@ async function start() {
     sequence++;
     clearTimeout(timer);
     dialog.close();
+    dialog.replaceChildren();
     data = null;
     session = null;
     paused = false;
@@ -92,9 +95,11 @@ async function refresh() {
             if (current !== sequence) return;
             fleet.targets.sort((a, b) => (a.label || a.report.hostname).localeCompare(b.label || b.report.hostname, 'de', {numeric: true}));
             if (data) announceJobs(data.targets, fleet.targets);
-            data = {...fleet, runs, search: data?.search ?? '', filter: fleet.targets.some(t => t.id === data?.filter) ? data.filter : ''};
+            data = {...fleet, runs, search: data?.search ?? '', serviceSearch: data?.serviceSearch ?? '',
+                filter: fleet.targets.some(t => t.id === data?.filter) ? data.filter : ''};
             render();
         }
+        finishDialogJob();
         document.querySelector('#connection').replaceChildren();
     } catch (error) {
         if (current !== sequence) return;
@@ -102,7 +107,7 @@ async function refresh() {
         banner.innerHTML = `<div class="notice warning">${escape(error.message)} ${data ? 'Der angezeigte Stand kann veraltet sein.' : ''}
             <button data-action="refresh">Erneut versuchen</button></div>`;
     } finally {
-        if (current === sequence && !paused && !document.hidden) {
+        if (current === sequence && (!paused || dialog.querySelector('[data-pending]')) && !document.hidden) {
             timer = setTimeout(refresh, data?.targets.some(t => t.online && busy(t)) ? 900 : 3500);
         }
     }
@@ -127,20 +132,35 @@ function filterList() {
     }
     const none = document.querySelector('#no-results');
     if (none) none.hidden = found;
+    const units = document.querySelectorAll('.units [data-unit]');
+    const serviceTerm = data.serviceSearch.trim().toLowerCase();
+    let matches = 0;
+    for (const el of units) {
+        el.hidden = !el.dataset.unit.toLowerCase().includes(serviceTerm);
+        if (!el.hidden) matches++;
+    }
+    const empty = document.querySelector('#no-services');
+    if (empty) empty.hidden = matches > 0;
+}
+
+function sameAction(el, previous) {
+    return previous?.action && el.dataset.action === previous.action &&
+        el.dataset.plan === previous.plan && el.dataset.service === previous.service;
 }
 
 function render(navigation = false) {
     if (!data) return;
     const view = document.querySelector('#view');
-    const {history, target, detail} = route(data.targets);
+    const {section, target, detail} = route(data.targets);
     const active = document.activeElement;
     const focused = view.contains(active);
-    const cursor = active.id === 'search' ? [active.selectionStart, active.selectionEnd] : null;
+    const cursor = active.type === 'search' ? [active.selectionStart, active.selectionEnd] : null;
     const open = new Set(Array.from(view.querySelectorAll('details[open]'), el => el.dataset.job));
     const scroll = view.querySelector('.list')?.scrollTop ?? 0;
-    document.title = `${history ? 'Verlauf' : detail ? target.label || target.report.hostname : 'Übersicht'} · Updater`;
+    const titles = {history: 'Verlauf', jobs: 'Jobs', home: detail ? target.label || target.report.hostname : 'Übersicht'};
+    document.title = `${titles[section]} · Updater`;
     for (const link of document.querySelectorAll('.topbar nav a')) {
-        if ((link.id === 'nav-history') === history) link.setAttribute('aria-current', 'page');
+        if (link.id === `nav-${section}`) link.setAttribute('aria-current', 'page');
         else link.removeAttribute('aria-current');
     }
     view.innerHTML = dashboard(data);
@@ -157,7 +177,7 @@ function render(navigation = false) {
         const next = Array.from(view.querySelectorAll('button, a, input, select, summary')).find(el =>
             (active.id && el.id === active.id) ||
             (active.href && el.href === active.href) ||
-            (active.dataset.action && el.dataset.action === active.dataset.action && el.dataset.plan === active.dataset.plan) ||
+            sameAction(el, active.dataset) ||
             (active.parentElement?.dataset.job && el.parentElement?.dataset.job === active.parentElement.dataset.job));
         next?.focus({preventScroll: true});
         if (cursor) next?.setSelectionRange(...cursor);
@@ -169,14 +189,16 @@ function show(content) {
     dialog.innerHTML = content;
     if (!dialog.open) dialog.showModal();
     dialog.scrollTop = 0;
-    const focus = dialog.querySelector('#enroll input') ?? dialog.querySelector('h2');
+    const focus = dialog.querySelector('input:not([type=checkbox])') ?? dialog.querySelector('h2');
     focus.focus({preventScroll: true});
 }
 
 function close() {
+    if (!dialog.open) return;
     dialog.close();
-    const previous = Array.from(app.querySelectorAll('[data-action]')).find(el =>
-        el.dataset.action === originButton?.action && el.dataset.plan === originButton.plan);
+    dialog.replaceChildren();
+    clearTimeout(lookup);
+    const previous = Array.from(app.querySelectorAll('[data-action]')).find(el => sameAction(el, originButton));
     previous?.focus({preventScroll: true});
 }
 
@@ -202,7 +224,8 @@ async function copyCommand(button) {
 
 async function action(button) {
     const target = data && route(data.targets).target;
-    switch (button.dataset.action) {
+    const {action, plan, service} = button.dataset;
+    switch (action) {
         case 'retry': return start();
         case 'refresh': return refresh();
         case 'live':
@@ -235,14 +258,45 @@ async function action(button) {
         case 'copy': return copyCommand(button);
         case 'next': return show(enrollment());
         case 'close': return close();
+        case 'settings': return show(settings(data));
+        case 'group': return show(groupEditor(data, plan));
+        case 'rule':
+            show(ruleEditor(data, plan));
+            setupRule(dialog.querySelector('form'), data, plan);
+            return;
+        case 'delete_group':
+        case 'delete_rule': return show(confirmDelete(data, action, plan));
+        case 'pause':
+        case 'run': {
+            const paused = action === 'pause' ? button.dataset.paused === 'true' : undefined;
+            await api('automation', 'POST', {action, id: plan, paused});
+            notify(action === 'run' ? 'Job gestartet.' : paused ? 'Zeitplan pausiert.' : 'Zeitplan fortgesetzt.');
+            return refresh();
+        }
+        case 'deploy': return show(deploy(target));
+        case 'preview': return show(addPackage(target));
+        case 'pick': {
+            const input = dialog.querySelector('#package');
+            input.value = button.textContent;
+            input.focus();
+            dialog.querySelector('#suggestions').replaceChildren();
+            return;
+        }
+        case 'installation': return show(installation(target));
         case 'remove': return show(confirmRemoval(target));
         case 'upgrade': return show(confirmUpdate(target));
         case 'compose_update':
         case 'compose_major': return show(confirmCompose(target, button.dataset.plan));
         case 'compose_scan':
+        case 'inventory':
+        case 'start_stack':
+        case 'start_service':
         case 'scan':
-            await api(`targets/${target.id}/jobs`, 'POST', {action: button.dataset.action});
-            notify(button.dataset.action === 'scan' ? 'Paketprüfung angefordert.' : 'Docker-Prüfung angefordert.');
+            await api(`targets/${target.id}/jobs`, 'POST', {
+                action, unit: action === 'start_service' ? plan : undefined,
+                project: action === 'start_stack' ? plan : undefined, service: service || undefined,
+            });
+            notify('Auftrag gesendet.');
             return refresh();
     }
 }
@@ -250,7 +304,7 @@ async function action(button) {
 document.addEventListener('click', async event => {
     const button = event.target.closest('button[data-action]');
     if (!button || button.disabled) return;
-    const wait = ['logout', 'scan', 'compose_scan', 'refresh'].includes(button.dataset.action);
+    const wait = ['logout', 'scan', 'compose_scan', 'refresh', 'inventory', 'start_service', 'start_stack', 'run', 'pause'].includes(button.dataset.action);
     if (wait) button.disabled = true;
     try {
         await action(button);
@@ -261,6 +315,36 @@ document.addEventListener('click', async event => {
         if (wait) button.disabled = false;
     }
 });
+
+// Keep the editor open while the agent validates a stack or an installation.
+// Closing it is always possible; the job keeps running on the guest.
+function finishDialogJob() {
+    const form = dialog.querySelector('form[data-pending]');
+    if (!form) return;
+    const t = data.targets.find(t => t.id === form.dataset.id);
+    const job = form.dataset.pending;
+    const last = t?.report.state.last;
+    const button = form.querySelector('[type=submit]');
+    if (t?.online && busy(t) && last?.progress.job.id !== job) {
+        button.textContent = t.report.state.running?.step ?? 'Warte auf Agent …';
+        return;
+    }
+    if (t?.online && last?.progress.job.id === job && last.result === 'success') {
+        if (form.id === 'preview' && t.report.state.install) {
+            if (t.report.state.pending_ack) return;
+            return show(installation(t));
+        }
+        return close();
+    }
+    const error = form.querySelector('.form-error');
+    error.textContent = last?.progress.job.id === job ? last.detail : 'Auftrag nicht bestätigt. Prüfe den Verlauf.';
+    delete form.dataset.pending;
+    form.removeAttribute('aria-busy');
+    for (const input of form.querySelectorAll('input, textarea')) input.readOnly = false;
+    button.disabled = false;
+    button.textContent = form.dataset.submit;
+    error.scrollIntoView({block: 'nearest'});
+}
 
 async function submit(form, values) {
     switch (form.id) {
@@ -282,12 +366,34 @@ async function submit(form, values) {
             await refresh();
             return navigate(`#/system/${id}`);
         }
+        case 'settings':
+        case 'rule':
+        case 'group':
+        case 'delete_group':
+        case 'delete_rule':
+            await api('automation', 'POST', automationEdit(form));
+            close();
+            notify(form.id.startsWith('delete_') ? 'Gelöscht.' : 'Gespeichert.');
+            return refresh();
+        case 'deploy':
+        case 'preview': {
+            const stack = form.id === 'deploy';
+            const path = `targets/${form.dataset.id}/${stack ? 'deploy' : 'jobs'}`;
+            const {job} = await api(path, 'POST', stack ? values : {action: 'preview', package: values.package.trim()});
+            if (form.isConnected) {
+                form.dataset.pending = job;
+                for (const input of form.querySelectorAll('input, textarea')) input.readOnly = true;
+                form.querySelector('#suggestions')?.replaceChildren();
+            }
+            return refresh();
+        }
+        case 'install':
         case 'upgrade':
         case 'compose_update':
         case 'compose_major':
             await api(`targets/${form.dataset.id}/jobs`, 'POST', {action: form.id, plan: form.dataset.plan});
             close();
-            notify('Update angefordert.');
+            notify(form.id === 'install' ? 'Installation gestartet.' : 'Update angefordert.');
             return refresh();
         case 'remove':
             await api(`targets/${form.dataset.id}`, 'DELETE');
@@ -307,6 +413,7 @@ document.addEventListener('submit', async event => {
     error.textContent = '';
     const button = form.querySelector('[type=submit]');
     const label = button.textContent;
+    form.dataset.submit = label;
     button.disabled = true;
     button.textContent = form.id === 'enroll' ? 'Verbinde …' : 'Bitte warten …';
     try {
@@ -318,20 +425,44 @@ document.addEventListener('submit', async event => {
         } else notify(failure.message);
         if (session?.authenticated) await refresh();
     } finally {
-        form.removeAttribute('aria-busy');
-        button.disabled = false;
-        button.textContent = label;
+        if (!form.dataset.pending) {
+            form.removeAttribute('aria-busy');
+            button.disabled = false;
+            button.textContent = label;
+        }
     }
 });
 
+function suggest(input) {
+    clearTimeout(lookup);
+    const prefix = input.value.trim();
+    const list = dialog.querySelector('#suggestions');
+    list.replaceChildren();
+    if (!/^[a-z0-9][a-z0-9.+-]+$/.test(prefix)) return;
+    lookup = setTimeout(async () => {
+        if (!input.isConnected || input.readOnly) return;
+        const current = () => input.isConnected && input.value.trim() === prefix && !input.readOnly;
+        try {
+            const {names} = await api(`targets/${input.form.dataset.id}/packages`, 'POST', {prefix});
+            if (current()) {
+                list.innerHTML = names.map(n => `<button type="button" class="plain" data-action="pick">${escape(n)}</button>`).join('') || '<p>Keine passenden Pakete.</p>';
+            }
+        } catch (error) {
+            if (current()) list.textContent = error.message;
+        }
+    }, 250);
+}
+
 document.addEventListener('input', ({target}) => {
     if (target.id === 'search') { data.search = target.value; filterList(); }
+    if (target.id === 'package') suggest(target);
+    if (target.id === 'service-search') { data.serviceSearch = target.value; filterList(); }
     if (target.id === 'filter') { data.filter = target.value; render(); }
 });
-window.addEventListener('hashchange', () => { close(); render(true); });
+window.addEventListener('hashchange', () => { close(); if (data) data.serviceSearch = ''; render(true); });
 dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
 document.addEventListener('visibilitychange', () => {
     clearTimeout(timer);
-    if (!document.hidden && !paused) refresh();
+    if (!document.hidden && (!paused || dialog.querySelector('[data-pending]'))) refresh();
 });
 start();

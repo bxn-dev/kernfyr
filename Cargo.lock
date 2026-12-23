@@ -3928,9 +3928,10 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "updater"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
+ "jiff",
  "laravel-rust",
  "serde",
  "serde_json",
@@ -3942,7 +3943,7 @@ dependencies = [
 
 [[package]]
 name = "updater-agent"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "oci-client",
@@ -3959,7 +3960,7 @@ dependencies = [
 
 [[package]]
 name = "updater-link"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "futures-util",

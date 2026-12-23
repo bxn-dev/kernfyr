@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::process::{Child, Command};
 use tokio::time::timeout;
-use updater_link::{ComposeService, ImageChange, checksum};
+use updater_link::{ComposeService, ImageChange, Stack, checksum};
 
 const ENGINE: &str = "Docker nicht erreichbar. Auf dem Gast als root „docker ps“ prüfen.";
 const INVALID: &str = "Docker-Daten unvollständig. Projekt lokal prüfen.";
@@ -170,6 +170,159 @@ pub(super) async fn inventory(project: Option<&str>) -> Result<BTreeMap<String, 
     Ok(projects)
 }
 
+pub(crate) async fn start(project: &str, service: Option<&str>) -> Result<String> {
+    let before = inventory(Some(project)).await?;
+    let services = before.get(project).context(DRIFT)?;
+    let ids: Vec<_> = services
+        .iter()
+        .filter(|(name, _)| service.is_none_or(|s| s == name.as_str()))
+        .flat_map(|(_, group)| group)
+        .filter(|c| matches!(c.status.as_str(), "created" | "exited"))
+        .map(|c| &c.id)
+        .collect();
+    ensure!(!ids.is_empty(), "Keine gestoppten Container gefunden.");
+    // Start precisely the stopped replicas, without waking dependencies or
+    // replacing any container from a possibly changed compose.yaml.
+    let reason = "Containerstart fehlgeschlagen. Docker-Protokoll prüfen.";
+    let status = docker()
+        .args(["container", "start"])
+        .args(&ids)
+        .stdout(Stdio::null())
+        .status()
+        .await
+        .context(reason)?;
+    ensure!(status.success(), reason);
+    let after = inventory(Some(project)).await?;
+    let running = after.get(project).context(DRIFT)?;
+    ensure!(
+        ids.iter().all(|id| running
+            .values()
+            .flatten()
+            .any(|c| &c.id == *id && c.status == "running")),
+        "Nicht alle gestarteten Container laufen. Docker-Protokoll prüfen."
+    );
+    Ok(format!("{project} · {} Container gestartet.", ids.len()))
+}
+
+pub(crate) async fn deploy(stack: &Stack) -> Result<String> {
+    use tokio::fs;
+
+    ensure!(stack.valid(), "Stack-Name oder Compose-Datei ungültig.");
+    let project = &stack.project;
+    let root = Path::new(crate::DIR).join("stacks");
+    let dir = root.join(project);
+    let config = dir.join("compose.yaml");
+    let env = dir.join(".env");
+    let pending = dir.join(".updater-pending");
+    let reason = "Stack-Dateien nicht gespeichert.";
+    let taken = "Projektname bereits vergeben.";
+    let retry = pending.is_file();
+    if retry {
+        let same = "Unvollständiger Stack. Zum Fortsetzen dieselben Dateien verwenden.";
+        ensure!(
+            fs::read_to_string(&config).await.context(same)? == stack.compose,
+            same
+        );
+        ensure!(
+            if stack.env.is_empty() {
+                !env.try_exists().context(same)?
+            } else {
+                fs::read_to_string(&env).await.context(same)? == stack.env
+            },
+            same
+        );
+    } else {
+        ensure!(!inventory(None).await?.contains_key(project), taken);
+    }
+    fs::create_dir_all(&root).await.context(reason)?;
+    if !retry {
+        fs::create_dir(&dir)
+            .await
+            .context("Stack-Verzeichnis bereits vorhanden oder nicht verfügbar.")?;
+    }
+
+    let command = || {
+        let mut cmd = docker();
+        cmd.current_dir(&dir).args([
+            "compose",
+            "--project-name",
+            project,
+            "--file",
+            "compose.yaml",
+        ]);
+        cmd
+    };
+    let prepare = async {
+        if !retry {
+            fs::write(&config, &stack.compose).await.context(reason)?;
+            if !stack.env.is_empty() {
+                fs::write(&env, &stack.env).await.context(reason)?;
+            }
+        }
+        let services = query(
+            command().args(["config", "--services"]),
+            "Compose-Datei ungültig. YAML, Variablen und Dienstnamen prüfen.",
+        )
+        .await?;
+        ensure!(
+            !services.trim().is_empty(),
+            "Keine aktiven Dienste in der Compose-Datei."
+        );
+        if let Some(existing) = inventory(Some(project)).await?.get(project) {
+            ensure!(
+                retry
+                    && existing
+                        .values()
+                        .flatten()
+                        .all(|c| { c.dir == dir && c.files == std::slice::from_ref(&config) }),
+                taken
+            );
+        }
+        if !retry {
+            fs::write(&pending, []).await.context(reason)?;
+        }
+        Ok::<_, anyhow::Error>(services)
+    }
+    .await;
+    let expected = match prepare {
+        Ok(services) => services,
+        Err(error) if !retry => {
+            // Only remove files we just created, never an existing stack.
+            let _ = fs::remove_file(config).await;
+            let _ = fs::remove_file(env).await;
+            let _ = fs::remove_dir(dir).await;
+            return Err(error);
+        }
+        Err(error) => return Err(error),
+    };
+    let failed = format!(
+        "Stack unvollständig. Mit denselben Dateien erneut starten: {}",
+        dir.display()
+    );
+    let status = command()
+        .args(["up", "--detach", "--no-build", "--no-recreate"])
+        .stdout(Stdio::null())
+        .status()
+        .await
+        .context(failed.clone())?;
+    ensure!(status.success(), "{failed}");
+    let result = inventory(Some(project)).await?;
+    let services = result.get(project).context(failed.clone())?;
+    ensure!(
+        expected
+            .lines()
+            .all(|s| services.get(s).is_some_and(|group| {
+                !group.is_empty() && group.iter().all(|c| c.status == "running")
+            })),
+        "{failed}"
+    );
+    fs::remove_file(pending).await.context(reason)?;
+    Ok(format!(
+        "Stack {project} gestartet · {} Dienste.",
+        services.len()
+    ))
+}
+
 pub(super) enum Phase {
     Create,
     Start,
@@ -296,14 +449,16 @@ impl<'a> Project<'a> {
     // Keep references and env_file paths visible when checking whether a
     // version variable also has another consumer. No files are staged on scan.
     pub async fn template(&self) -> Result<Value> {
+        // Debian's Compose 2.26 retains env_file with --no-interpolate
+        // but predates the separate --no-env-resolution switch.
+        let flags = query(docker().args(["compose", "config", "--help"]), CONFIG).await?;
+        let mut command = self.command(&BTreeMap::new());
+        command.args(["config", "--no-interpolate", "--format", "json"]);
+        if flags.contains("--no-env-resolution") {
+            command.arg("--no-env-resolution");
+        }
         let output = query(
-            self.command(&BTreeMap::new()).args([
-                "config",
-                "--no-interpolate",
-                "--no-env-resolution",
-                "--format",
-                "json",
-            ]),
+            &mut command,
             "Variablen nicht prüfbar. Compose-Plugin und Projekt auf dem Gast prüfen.",
         )
         .await?;

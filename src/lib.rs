@@ -50,6 +50,9 @@ fn web(route: &mut Router) {
             route.get("/api/fleet", fleet::overview);
             route.post("/api/targets", fleet::enroll);
             route.post("/api/targets/{id}/jobs", fleet::dispatch);
+            route.post("/api/targets/{id}/deploy", fleet::deploy);
+            route.post("/api/targets/{id}/packages", fleet::search);
+            route.post("/api/automation", fleet::planner::edit);
             route.delete("/api/targets/{id}", fleet::remove);
             route.get("/api/history", fleet::history);
         });

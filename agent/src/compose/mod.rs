@@ -6,10 +6,13 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, ensure};
 use tokio::process::Child;
-use updater_link::{ComposePlan, ComposeProject, ComposeService, ComposeUpdate, ImageChange, now};
+use updater_link::{
+    ComposePlan, ComposeProject, ComposeService, ComposeUpdate, ImageChange, Selection, now,
+};
 use uuid::Uuid;
 
 use docker::{DRIFT, Phase, Project, Services};
+pub(crate) use docker::{deploy, start};
 use edit::Scope;
 use registry::Registry;
 
@@ -18,6 +21,11 @@ const DEPLOY: &str =
     "Compose-Update abgebrochen. Dateien und Container auf dem Gast prüfen. Kein Rollback.";
 const VERIFY: &str =
     "Neue Container laufen nicht wie erwartet. Projekt auf dem Gast prüfen. Kein Rollback.";
+
+pub(super) fn installed() -> bool {
+    std::path::Path::new("/usr/bin/docker").exists()
+        || std::path::Path::new("/var/run/docker.sock").exists()
+}
 
 pub(super) fn summary(plan: &ComposePlan) -> String {
     let services = plan.projects.iter().flat_map(|p| &p.services);
@@ -29,7 +37,11 @@ pub(super) fn summary(plan: &ComposePlan) -> String {
     )
 }
 
-pub(super) async fn scan(mut step: impl FnMut(&str) -> Result<()>) -> Result<ComposePlan> {
+// A local inventory needs neither registry requests nor reading project files.
+pub(super) async fn scan(
+    scope: Option<&Selection>,
+    mut step: impl FnMut(&str) -> Result<()>,
+) -> Result<ComposePlan> {
     let inventory = docker::inventory(None).await?;
     let mut registry = Registry::new(
         inventory
@@ -39,34 +51,50 @@ pub(super) async fn scan(mut step: impl FnMut(&str) -> Result<()>) -> Result<Com
     )?;
     let mut projects = Vec::new();
     for (name, services) in &inventory {
-        step(&format!("Images prüfen · {name}"))?;
-        projects.push(inspect(name, services, &mut registry).await);
+        let selected = scope.filter(|s| services.keys().any(|service| s.service(name, service)));
+        if selected.is_some() {
+            step(&format!("Images prüfen · {name}"))?;
+        }
+        projects.push(inspect(name, services, &mut registry, selected).await);
     }
     let plan = ComposePlan {
         checked: now(),
         projects,
     };
     ensure!(
-        serde_json::to_vec(&plan)?.len() <= 768 * 1024,
+        serde_json::to_vec(&plan)?.len() <= 512 * 1024,
         "Docker-Bestand zu groß für den Agenten."
     );
     Ok(plan)
 }
 
-async fn inspect(name: &str, containers: &Services, registry: &mut Registry) -> ComposeProject {
+async fn inspect(
+    name: &str,
+    containers: &Services,
+    registry: &mut Registry,
+    scope: Option<&Selection>,
+) -> ComposeProject {
     let mut services = Vec::new();
     let mut groups = BTreeMap::<(bool, Scope), Vec<ImageChange>>::new();
-    let project = Project::load(name, containers).await;
-    for (name, group) in containers {
+    let project = match scope {
+        Some(_) => Project::load(name, containers).await,
+        None => Err(anyhow::anyhow!("Nicht geprüft.")),
+    };
+    for (unit, group) in containers {
         let Some(first) = group.first() else { continue };
         let mut service = ComposeService {
-            name: name.clone(),
+            name: unit.clone(),
             image: first.image.clone(),
             running: group.iter().filter(|c| c.status == "running").count(),
             replicas: group.len(),
             digest: first.digest.clone(),
             note: None,
+            skipped: scope.is_none_or(|s| !s.service(name, unit)),
         };
+        if service.skipped {
+            services.push(service);
+            continue;
+        }
         if let Ok(project) = &project {
             let result = async {
                 project.check(&service)?;
@@ -147,6 +175,25 @@ async fn inspect(name: &str, containers: &Services, registry: &mut Registry) -> 
         services,
         updates,
     }
+}
+
+// Pick exactly one destination per service. Regular changes are grouped
+// per project; a major proposal can cover a shared variable and must stay
+// indivisible. A scoped scan already rejected edits affecting other services.
+pub(super) fn automatic(project: &ComposeProject, allow_major: bool) -> Option<ComposeUpdate> {
+    let mut changes = BTreeMap::new();
+    for update in project.updates.iter().filter(|u| !u.major || allow_major) {
+        for change in &update.changes {
+            if update.major || !changes.contains_key(&change.service) {
+                changes.insert(&change.service, change);
+            }
+        }
+    }
+    (!changes.is_empty()).then(|| ComposeUpdate {
+        id: Uuid::new_v4(),
+        major: allow_major && project.updates.iter().any(|u| u.major),
+        changes: changes.into_values().cloned().collect(),
+    })
 }
 
 async fn proposal(
@@ -259,4 +306,57 @@ async fn verify(
         ids.extend(containers.into_iter().map(|c| c.id));
     }
     Ok(ids)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn change(service: &str, to: &str) -> ImageChange {
+        ImageChange {
+            project: "web".into(),
+            service: service.into(),
+            from: "image:1.0".into(),
+            to: to.into(),
+            previous: String::new(),
+            digest: String::new(),
+            source: None,
+        }
+    }
+
+    #[test]
+    fn automatic_picks_one_tag_per_service_and_keeps_shared_major_changes_together() {
+        let mut project = ComposeProject {
+            name: "web".into(),
+            basis: String::new(),
+            services: Vec::new(),
+            updates: vec![
+                ComposeUpdate {
+                    id: Uuid::new_v4(),
+                    major: true,
+                    changes: vec![change("api", "image:2.0"), change("worker", "image:2.0")],
+                },
+                ComposeUpdate {
+                    id: Uuid::new_v4(),
+                    major: false,
+                    changes: vec![change("api", "image:1.1"), change("cache", "image:1.2")],
+                },
+            ],
+        };
+        let minor = automatic(&project, false).unwrap();
+        assert!(!minor.major);
+        assert_eq!(minor.changes, project.updates[1].changes);
+        let major = automatic(&project, true).unwrap();
+        assert!(major.major);
+        assert_eq!(
+            major.changes,
+            [
+                change("api", "image:2.0"),
+                change("cache", "image:1.2"),
+                change("worker", "image:2.0"),
+            ]
+        );
+        project.updates.pop();
+        assert!(automatic(&project, false).is_none());
+    }
 }

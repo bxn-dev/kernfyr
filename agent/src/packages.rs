@@ -2,14 +2,17 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::BufRead;
 use std::process::Stdio;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use tokio::process::Command;
-use updater_link::{Package, Packages, Plan, now};
+use updater_link::{Package, Packages, Plan, Selection, now, package_name};
 use uuid::Uuid;
 
 const UPGRADE: &[&str] = &["--with-new-pkgs", "--no-remove", "upgrade"];
 const INVALID: &str = "APT-Paketplan nicht eindeutig. Bitte lokal prüfen.";
+const MAX_PLAN: usize = 192 * 1024;
+const MAX_MATCHES: usize = 50;
 
 pub fn release_info(key: &str) -> Result<String> {
     let file = fs::read_to_string("/etc/os-release")?;
@@ -139,21 +142,151 @@ fn check_sources(indexes: &str, codename: &str) -> Result<()> {
     Ok(())
 }
 
-pub async fn inspect() -> Result<Plan> {
-    let holds = run(command("apt-mark").arg("showhold"), "Holds nicht lesbar.").await?;
-    let simulation = run(
-        command("apt-get").arg("--simulate").args(UPGRADE),
-        "APT-Simulation fehlgeschlagen. Abhängigkeiten lokal prüfen.",
+pub async fn installed() -> Result<Vec<String>> {
+    let output = run(
+        command("dpkg-query").args(["-W", "-f=${Package} ${db:Status-Status}\\n"]),
+        "Paketbestand nicht lesbar.",
     )
     .await?;
-    Ok(Plan {
-        id: Uuid::new_v4(),
-        checked: now(),
-        packages: parse(&simulation, &holds)?,
-    })
+    let mut names: Vec<_> = output
+        .lines()
+        .filter_map(|line| line.strip_suffix(" installed"))
+        .filter(|name| package_name(name))
+        .map(str::to_owned)
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    Ok(names)
 }
 
-fn parse(text: &str, holds: &str) -> Result<Packages> {
+pub async fn search(prefix: &str) -> Result<Vec<String>> {
+    ensure!(package_name(prefix), INVALID);
+    let mut cache = command("apt-cache");
+    cache.kill_on_drop(true).args(["pkgnames", prefix]);
+    let output = tokio::time::timeout(
+        Duration::from_secs(5),
+        run(&mut cache, "APT-Suche fehlgeschlagen."),
+    )
+    .await??;
+    let mut matches: Vec<_> = output
+        .lines()
+        .filter(|name| name.starts_with(prefix) && package_name(name))
+        .map(str::to_owned)
+        .collect();
+    matches.sort_unstable();
+    matches.dedup();
+    matches.truncate(MAX_MATCHES);
+    Ok(matches)
+}
+
+pub enum Operation {
+    Full,
+    Selected(Vec<String>),
+    Add(String),
+}
+
+impl Operation {
+    fn arguments<'a>(&self, apt: &'a mut Command) -> &'a mut Command {
+        match self {
+            Self::Full => apt.args(UPGRADE),
+            // Explicit install requests can turn auto dependencies into
+            // manual ones. Mark-Auto preserves existing flags on upgrades.
+            Self::Selected(names) => apt
+                .args(["--only-upgrade", "--mark-auto", "--no-remove", "install"])
+                .args(names),
+            Self::Add(name) => apt.args(["--no-remove", "install", name]),
+        }
+    }
+
+    pub async fn simulate(&self) -> Result<Plan> {
+        if let Self::Add(name) = self {
+            // apt-get can interpret a missing name as a pattern or a modifier.
+            ensure!(
+                search(name).await?.first() == Some(name),
+                "Paket in den Paketquellen nicht gefunden."
+            );
+        }
+        let holds = run(command("apt-mark").arg("showhold"), "Holds nicht lesbar.").await?;
+        let simulation = run(
+            self.arguments(command("apt-get").arg("--simulate")),
+            "APT-Simulation fehlgeschlagen. Paket und Abhängigkeiten prüfen.",
+        )
+        .await?;
+        let packages = parse(&simulation, &holds, matches!(self, Self::Full))?;
+        ensure!(
+            serde_json::to_vec(&packages)?.len() <= MAX_PLAN,
+            "Paketplan zu groß. Gast lokal prüfen."
+        );
+        if let Self::Add(name) = self {
+            ensure!(
+                packages
+                    .updates
+                    .iter()
+                    .any(|p| base(&p.name) == name && p.from.is_none()),
+                "Paket bereits installiert oder nicht direkt installierbar."
+            );
+        }
+        Ok(Plan {
+            id: Uuid::new_v4(),
+            checked: now(),
+            packages,
+        })
+    }
+}
+
+fn base(name: &str) -> &str {
+    name.split(':').next().unwrap_or(name)
+}
+
+fn identifier(p: &Package) -> String {
+    format!("{}:{}", base(&p.name), p.arch)
+}
+
+pub async fn selected(full: &Plan, scope: &Selection) -> Result<Option<(Operation, Plan)>> {
+    let wanted: Vec<_> = full
+        .packages
+        .updates
+        .iter()
+        .filter(|p| p.from.is_some() && scope.package(&p.name))
+        .collect();
+    if wanted.is_empty() {
+        return Ok(None);
+    }
+    let operation = Operation::Selected(wanted.iter().map(|p| identifier(p)).collect());
+    let plan = operation.simulate().await?;
+    validate_selection(&wanted, &plan.packages.updates, scope)?;
+    Ok(Some((operation, plan)))
+}
+
+fn validate_selection(wanted: &[&Package], actual: &[Package], scope: &Selection) -> Result<()> {
+    // New dependencies are allowed. Never silently upgrade another installed
+    // package or add a dependency that is explicitly excluded by this rule.
+    let mut expected: HashMap<_, _> = wanted.iter().map(|p| (identifier(p), *p)).collect();
+    for package in actual {
+        if package.from.is_some() {
+            ensure!(
+                expected
+                    .remove(&identifier(package))
+                    .is_some_and(|p| p.from == package.from && p.to == package.to),
+                "Zusätzliches oder abweichendes Upgrade für {} nötig. Paketauswahl prüfen.",
+                package.name
+            );
+        } else if matches!(scope, Selection::Except(_)) {
+            ensure!(
+                scope.package(&package.name),
+                "Ausgenommene Abhängigkeit {} nötig.",
+                package.name
+            );
+        }
+    }
+    ensure!(
+        expected.is_empty(),
+        "APT kann die Auswahl nicht vollständig aktualisieren."
+    );
+    Ok(())
+}
+
+fn parse(text: &str, holds: &str, full: bool) -> Result<Packages> {
     let mut updates = Vec::new();
     let held: BTreeSet<_> = holds.split_whitespace().map(str::to_owned).collect();
     let mut kept = BTreeSet::new();
@@ -190,10 +323,6 @@ fn parse(text: &str, holds: &str) -> Result<Packages> {
                 ),
                 None => (before, None),
             };
-            ensure!(
-                !held.contains(name),
-                "Gehaltenes Paket im Updateplan. Bitte lokal prüfen."
-            );
             let to = after.split_whitespace().next().context(INVALID)?;
             let arch = after
                 .split_once(" [")
@@ -201,8 +330,15 @@ fn parse(text: &str, holds: &str) -> Result<Packages> {
                 .context(INVALID)?
                 .0;
             ensure!(
-                !name.is_empty() && !name.contains(' ') && !arch.is_empty(),
+                package_name(base(name))
+                    && name.split_once(':').is_none_or(|(_, a)| a == arch)
+                    && !arch.is_empty()
+                    && arch.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'),
                 INVALID
+            );
+            ensure!(
+                !held.contains(base(name)) && !held.contains(&format!("{}:{arch}", base(name))),
+                "Gehaltenes Paket im Updateplan. Bitte lokal prüfen."
             );
             updates.push(Package {
                 name: name.to_owned(),
@@ -214,8 +350,11 @@ fn parse(text: &str, holds: &str) -> Result<Packages> {
         }
     }
     let upgraded = updates.iter().filter(|p| p.from.is_some()).count();
+    // `install` counts all other pending upgrades without listing them.
     ensure!(
-        summary == Some((upgraded, updates.len() - upgraded, kept.len())),
+        summary.is_some_and(|(up, new, skipped)| {
+            up == upgraded && new == updates.len() - upgraded && (!full || skipped == kept.len())
+        }),
         INVALID
     );
     updates.sort_by(|a, b| (&a.name, &a.arch).cmp(&(&b.name, &b.arch)));
@@ -226,10 +365,10 @@ fn parse(text: &str, holds: &str) -> Result<Packages> {
     })
 }
 
-pub async fn install() -> Result<()> {
+pub async fn install(operation: &Operation) -> Result<()> {
     run(
-        command("apt-get")
-            .args([
+        operation
+            .arguments(command("apt-get").args([
                 "--assume-yes",
                 "-o",
                 "APT::Get::allow-Downgrades=false",
@@ -243,8 +382,7 @@ pub async fn install() -> Result<()> {
                 "DPkg::Pre-Install-Pkgs::=/usr/local/sbin/updater-agent guard",
                 "-o",
                 "DPkg::Tools::options::/usr/local/sbin/updater-agent::Version=3",
-            ])
-            .args(UPGRADE)
+            ]))
             .stdout(Stdio::null()),
         "Installation gestoppt. Paketplan und /var/log/apt/term.log auf dem Gast prüfen.",
     )
@@ -338,7 +476,7 @@ dep - - none < 1.2 all foreign **CONFIGURE**\n";
 
     #[test]
     fn simulation_splits_new_dependencies_holds_and_kept_back() {
-        let plan = parse(SIMULATION, "held\n").unwrap();
+        let plan = parse(SIMULATION, "held\n", true).unwrap();
         assert_eq!(plan.held, ["held"]);
         assert_eq!(plan.kept, ["app"]);
         assert!(plan.updates[0].from.is_none());
@@ -353,15 +491,15 @@ dep - - none < 1.2 all foreign **CONFIGURE**\n";
             "Remv dep",
             "1 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.",
         ] {
-            assert!(parse(invalid, "").is_err());
+            assert!(parse(invalid, "", true).is_err());
         }
-        assert!(parse(SIMULATION, "dep").is_err());
-        assert!(parse(&format!("{SIMULATION}\nRemv foo"), "held").is_err());
+        assert!(parse(SIMULATION, "dep", true).is_err());
+        assert!(parse(&format!("{SIMULATION}\nRemv foo"), "held", true).is_err());
     }
 
     #[test]
     fn guard_refuses_changed_versions_downgrades_removals_and_extra_packages() {
-        let approved = parse(SIMULATION, "held").unwrap().updates;
+        let approved = parse(SIMULATION, "held", true).unwrap().updates;
         guard(TRANSACTION.as_bytes(), &approved).unwrap();
         for change in [
             TRANSACTION.replace("1:1.1", "1:1.2"),
@@ -373,6 +511,27 @@ dep - - none < 1.2 all foreign **CONFIGURE**\n";
         ] {
             assert!(guard(change.as_bytes(), &approved).is_err());
         }
+    }
+
+    #[test]
+    fn partial_upgrade_allows_new_dependencies_but_not_other_upgrades_or_exclusions() {
+        let simulation = SIMULATION.replace("  app held", "");
+        assert!(parse(&simulation, "", true).is_err());
+        assert!(parse(&simulation, "libx", false).is_err());
+        assert!(parse(&simulation, "libx:amd64", false).is_err());
+        let list = parse(&simulation, "", false).unwrap().updates;
+        let wanted = [&list[1]];
+        let only = Selection::Only(["libx".into()].into());
+        validate_selection(&wanted, &list, &only).unwrap();
+        assert!(
+            validate_selection(&wanted, &list, &Selection::Except(["dep".into()].into())).is_err()
+        );
+        assert!(validate_selection(&wanted, &[], &only).is_err());
+        let mut extra = list.clone();
+        extra[0].from = Some("1.0".into());
+        assert!(validate_selection(&wanted, &extra, &only).is_err());
+        extra[1].to = "9".into();
+        assert!(validate_selection(&wanted, &extra[1..], &only).is_err());
     }
 
     #[test]

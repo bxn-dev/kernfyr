@@ -1,3 +1,6 @@
+pub(crate) mod planner;
+mod schedule;
+
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::path::Path;
@@ -7,11 +10,13 @@ use std::time::Duration;
 use anyhow::{Result, anyhow, bail};
 use laravel::prelude::*;
 use laravel::{db, task};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::time::{self, Instant};
-use updater_link::{Action, Channel, Command, Event, Identity, Job, Pin, Report, checksum, now};
+use updater_link::{
+    Action, Channel, Command, Event, Identity, Job, Pin, Report, Stack, checksum, now, package_name,
+};
 use uuid::Uuid;
 
 use crate::problem;
@@ -31,6 +36,7 @@ pub struct Fleet {
 struct Registry {
     revision: Uuid,
     targets: BTreeMap<String, Target>,
+    automation: planner::Automation,
 }
 
 #[derive(db::FromRow)]
@@ -57,7 +63,9 @@ struct Target {
     queued: Option<Job>,
     notice: Option<&'static str>,
     #[serde(skip)]
-    sender: Option<mpsc::Sender<Job>>,
+    sender: Option<mpsc::Sender<Command>>,
+    #[serde(skip)]
+    search: Option<(Uuid, oneshot::Sender<Option<Vec<String>>>)>,
 }
 
 impl Target {
@@ -74,6 +82,22 @@ impl Target {
                 .last
                 .as_ref()
                 .is_some_and(|r| r.progress.job.id == job)
+    }
+
+    fn queue(&mut self, job: Job, stack: Option<Stack>) -> bool {
+        let Some(sender) = &self.sender else {
+            return false;
+        };
+        let command = match stack {
+            Some(stack) => Command::Deploy { id: job.id, stack },
+            None => Command::Run(job.clone()),
+        };
+        if self.busy() || sender.try_send(command).is_err() {
+            return false;
+        }
+        self.queued = Some(job);
+        self.notice = None;
+        true
     }
 }
 
@@ -92,6 +116,7 @@ impl Fleet {
 
     pub async fn start(self: &Arc<Self>) -> laravel::Result<()> {
         prune().await?;
+        self.live.lock().await.automation = planner::Automation::load().await?;
         let records = db::query!("SELECT * FROM targets")
             .select_as::<Stored>()
             .await?;
@@ -108,9 +133,11 @@ impl Fleet {
                 queued: None,
                 notice: None,
                 sender: None,
+                search: None,
             };
             self.track(target, None).await?;
         }
+        planner::start(Arc::clone(self));
         Ok(())
     }
 
@@ -161,6 +188,7 @@ impl Fleet {
         if target.online || target.notice.is_none() {
             tracing::warn!(id, "target.disconnected");
             target.sender = None;
+            target.search = None;
             target.online = false;
             target.notice = Some("Verbindung unterbrochen. Die Zentrale versucht es erneut.");
             registry.revision = Uuid::new_v4();
@@ -179,7 +207,7 @@ impl Fleet {
             initial_report(&mut channel).await?
         };
         // A fresh queue per connection. Never retransmit a job after a disconnect.
-        let (sender, mut jobs) = mpsc::channel(1);
+        let (sender, mut jobs) = mpsc::channel(2);
         self.received(id, report, Some(sender), &mut channel)
             .await?;
         tracing::info!(id, "target.connected");
@@ -189,7 +217,7 @@ impl Fleet {
             tokio::select! {
                 job = jobs.recv() => match job {
                     None => return Ok(()),
-                    Some(job) => channel.send(&Command::Run(job)).await?,
+                    Some(command) => channel.send(&command).await?,
                 },
                 _ = ping.tick() => channel.send(&Command::Ping).await?,
                 _ = time::sleep_until(deadline) => return Err(anyhow!("Heartbeat expired").into()),
@@ -197,6 +225,14 @@ impl Fleet {
                     deadline = Instant::now() + Duration::from_secs(24);
                     match event? {
                         Event::State(report) => self.received(id, report, None, &mut channel).await?,
+                        Event::Packages { id: search, names } => {
+                            let mut registry = self.live.lock().await;
+                            let Some(target) = registry.targets.get_mut(id) else { return Ok(()) };
+                            if target.search.as_ref().is_some_and(|(key, _)| *key == search)
+                                && let Some((_, answer)) = target.search.take() {
+                                let _ = answer.send(names);
+                            }
+                        }
                         Event::Pong { reboot_required } => {
                             let mut registry = self.live.lock().await;
                             let Some(target) = registry.targets.get_mut(id) else { return Ok(()) };
@@ -209,7 +245,7 @@ impl Fleet {
                         Event::Rejected(job) => {
                             let mut registry = self.live.lock().await;
                             let Some(target) = registry.targets.get_mut(id) else { return Ok(()) };
-                            if target.queued.is_some_and(|j| j.id == job) {
+                            if target.queued.as_ref().is_some_and(|j| j.id == job) {
                                 target.queued = None;
                                 target.notice = Some("Auftrag abgelehnt. Bitte erneut nach Updates suchen.");
                                 registry.revision = Uuid::new_v4();
@@ -225,7 +261,7 @@ impl Fleet {
         &self,
         id: &str,
         report: Box<Report>,
-        sender: Option<mpsc::Sender<Job>>,
+        sender: Option<mpsc::Sender<Command>>,
         channel: &mut Channel,
     ) -> laravel::Result<()> {
         let seen = now();
@@ -238,7 +274,19 @@ impl Fleet {
         // The guest keeps its result until both snapshot and history are durable.
         // Reconnecting between commit and Ack is safe: (target, job) is unique.
         let snapshot = serde_json::to_string(&report)?;
+        let mut registry = self.live.lock().await;
+        if !registry.targets.contains_key(id) {
+            return Ok(());
+        }
+        let completed = report
+            .state
+            .last
+            .as_ref()
+            .and_then(|outcome| registry.automation.completed(id, outcome));
         db::transaction(async |tx| {
+            if let Some(automation) = &completed {
+                automation.persist(tx).await?;
+            }
             let saved = db::query!(tx, "UPDATE targets SET report = {snapshot}, seen = {seen} WHERE id = {id}")
                 .update().await?;
             if saved != 0 && let Some(job) = ack {
@@ -253,8 +301,10 @@ impl Fleet {
             }
             Ok(())
         }).await?;
+        if let Some(automation) = completed {
+            registry.automation = automation;
+        }
         {
-            let mut registry = self.live.lock().await;
             let Some(target) = registry.targets.get_mut(id) else {
                 return Ok(());
             };
@@ -268,11 +318,12 @@ impl Fleet {
                     target.notice =
                         Some("Auftrag nicht bestätigt. Keine automatische Wiederholung.");
                 }
-            } else if target.queued.is_some_and(|j| target.matches(j.id)) {
+            } else if target.queued.as_ref().is_some_and(|j| target.matches(j.id)) {
                 target.queued = None;
             }
             registry.revision = Uuid::new_v4();
         }
+        drop(registry);
         if let Some(id) = ack {
             channel.send(&Command::Ack(id)).await?;
         }
@@ -299,6 +350,7 @@ pub async fn overview(fleet: Inject<Fleet>, request: Request) -> Json<Value> {
     Json(json!({
         "revision": registry.revision,
         "targets": registry.targets.values().collect::<Vec<_>>(),
+        "automation": registry.automation,
         "central": {
             "pin": fleet.identity.pin.to_string(),
             "version": env!("CARGO_PKG_VERSION"),
@@ -399,6 +451,7 @@ pub async fn enroll(fleet: Inject<Fleet>, request: Request) -> laravel::Result<R
         notice: None,
         queued: None,
         sender: None,
+        search: None,
     };
     Arc::<Fleet>::from(fleet)
         .track(target, Some(channel))
@@ -406,10 +459,19 @@ pub async fn enroll(fleet: Inject<Fleet>, request: Request) -> laravel::Result<R
     Ok(Json(json!({ "id": id })).with_status(201))
 }
 
-#[laravel::input]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct JobRequest {
     action: String,
     plan: Option<String>,
+    package: Option<String>,
+    unit: Option<String>,
+    project: Option<String>,
+    service: Option<String>,
+}
+
+fn body<T: serde::de::DeserializeOwned>(request: &Request) -> Option<T> {
+    serde_json::from_slice(request.content()?).ok()
 }
 
 pub async fn dispatch(
@@ -417,17 +479,19 @@ pub async fn dispatch(
     fleet: Inject<Fleet>,
     request: Request,
 ) -> laravel::Result<Response> {
-    let form: JobRequest = request.json()?;
+    let Some(form) = body::<JobRequest>(&request) else {
+        return Ok(problem(422, "Auftrag ungültig."));
+    };
     let mut registry = fleet.live.lock().await;
     let Some(target) = registry.targets.get_mut(&id) else {
         return Ok(problem(404, "Zielsystem nicht gefunden."));
     };
-    let Some(sender) = &target.sender else {
+    if !target.online {
         return Ok(problem(
             409,
             "Agent nicht verbunden. Es wurde kein Auftrag vorgemerkt.",
         ));
-    };
+    }
     if target.busy() {
         return Ok(problem(409, "Es läuft bereits ein Auftrag."));
     }
@@ -477,19 +541,140 @@ pub async fn dispatch(
                 Action::ComposeUpdate { plan: update.id }
             }
         }
+        _ if target.report.inventory.is_none() => {
+            return Ok(problem(409, "Aktualisiere zuerst den Agenten."));
+        }
+        "inventory" => Action::Inventory,
+        "preview" => {
+            let Some(package) = form.package.filter(|p| package_name(p)) else {
+                return Ok(problem(422, "Gib einen Debian-Paketnamen an."));
+            };
+            Action::Preview { package }
+        }
+        "install" => {
+            let Some(current) = &target.report.state.install else {
+                return Ok(problem(409, "Prüfe die Installation erneut."));
+            };
+            if form.plan.as_deref() != Some(&current.plan.id.to_string()) {
+                return Ok(problem(
+                    409,
+                    "Die Installation hat sich geändert. Prüfe sie erneut.",
+                ));
+            }
+            Action::Install {
+                plan: current.plan.id,
+            }
+        }
+        "start_service" => {
+            let Some(unit) = form.unit.filter(|name| {
+                target
+                    .report
+                    .inventory
+                    .as_ref()
+                    .and_then(|i| i.services.as_ref())
+                    .is_some_and(|list| list.iter().any(|s| s.unit == *name && !s.active))
+            }) else {
+                return Ok(problem(409, "Dienst nicht gefunden oder bereits aktiv."));
+            };
+            Action::StartService { unit }
+        }
+        "start_stack" => {
+            let Some(project) = form.project.filter(|name| {
+                target.report.state.compose.as_ref().is_some_and(|plan| {
+                    plan.projects.iter().any(|p| {
+                        p.name == *name
+                            && p.services.iter().any(|s| {
+                                s.running < s.replicas
+                                    && form.service.as_ref().is_none_or(|v| s.name == *v)
+                            })
+                    })
+                })
+            }) else {
+                return Ok(problem(409, "Kein gestoppter Container gefunden."));
+            };
+            Action::StartStack {
+                project,
+                service: form.service,
+            }
+        }
         _ => return Ok(problem(422, "Unbekannte Aktion.")),
     };
-    let job = Job {
-        id: Uuid::new_v4(),
-        action,
-    };
-    if sender.try_send(job).is_err() {
+    let id = Uuid::new_v4();
+    if !target.queue(Job { id, action }, None) {
         return Ok(problem(409, "Auftrag nicht gesendet. Verbindung prüfen."));
     }
-    target.queued = Some(job);
-    target.notice = None;
     registry.revision = Uuid::new_v4();
-    Ok(Json(json!({ "job": job.id })).with_status(202))
+    Ok(Json(json!({ "job": id })).with_status(202))
+}
+
+pub async fn deploy(
+    Params(id): Params<String>,
+    fleet: Inject<Fleet>,
+    request: Request,
+) -> Response {
+    let Some(stack) = body::<Stack>(&request).filter(Stack::valid) else {
+        return problem(
+            422,
+            "Prüfe Stack-Namen und Compose-Datei. Zusammen sind bis zu 128 KiB möglich.",
+        );
+    };
+    let mut registry = fleet.live.lock().await;
+    let Some(target) = registry.targets.get_mut(&id) else {
+        return problem(404, "Zielsystem nicht gefunden.");
+    };
+    if target.report.inventory.is_none() {
+        return problem(409, "Aktualisiere zuerst den Agenten.");
+    }
+    let id = Uuid::new_v4();
+    let action = Action::Deploy {
+        project: stack.project.clone(),
+    };
+    if !target.queue(Job { id, action }, Some(stack)) {
+        return problem(409, "Agent belegt oder nicht erreichbar.");
+    }
+    registry.revision = Uuid::new_v4();
+    Json(json!({ "job": id })).with_status(202)
+}
+
+#[derive(Deserialize)]
+struct Search {
+    prefix: String,
+}
+
+pub async fn search(
+    Params(id): Params<String>,
+    fleet: Inject<Fleet>,
+    request: Request,
+) -> Response {
+    let Some(Search { prefix }) = body::<Search>(&request).filter(|s| package_name(&s.prefix))
+    else {
+        return problem(
+            422,
+            "Nenne mindestens die ersten zwei Zeichen des Paketnamens.",
+        );
+    };
+    let (answer, response) = oneshot::channel();
+    {
+        let mut registry = fleet.live.lock().await;
+        let Some(target) = registry.targets.get_mut(&id) else {
+            return problem(404, "Zielsystem nicht gefunden.");
+        };
+        let Some(sender) = &target.sender else {
+            return problem(409, "Agent nicht verbunden.");
+        };
+        if target.report.inventory.is_none() {
+            return problem(409, "Aktualisiere zuerst den Agenten.");
+        }
+        let id = Uuid::new_v4();
+        if sender.try_send(Command::Search { id, prefix }).is_err() {
+            return problem(409, "Agent belegt.");
+        }
+        target.search = Some((id, answer));
+    }
+    match time::timeout(Duration::from_secs(8), response).await {
+        Ok(Ok(Some(names))) => Json(json!({ "names": names })).into_response(),
+        _ => problem(409, "Paketsuche nicht verfügbar. Erneut suchen."),
+    }
 }
 
 pub async fn remove(Params(id): Params<String>, fleet: Inject<Fleet>) -> laravel::Result<Response> {
@@ -500,7 +685,10 @@ pub async fn remove(Params(id): Params<String>, fleet: Inject<Fleet>) -> laravel
     if target.online && target.busy() {
         return Ok(problem(409, "Warte, bis der Auftrag abgeschlossen ist."));
     }
+    let mut automation = registry.automation.clone();
+    automation.remove_target(&id);
     db::transaction(async |tx| {
+        automation.persist(tx).await?;
         db::query!(tx, "DELETE FROM runs WHERE target = {id}")
             .delete()
             .await?;
@@ -510,6 +698,7 @@ pub async fn remove(Params(id): Params<String>, fleet: Inject<Fleet>) -> laravel
         Ok(())
     })
     .await?;
+    registry.automation = automation;
     registry.targets.remove(&id);
     registry.revision = Uuid::new_v4();
     Ok(Json(json!({ "removed": id })).into_response())

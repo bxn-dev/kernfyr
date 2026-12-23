@@ -18,15 +18,17 @@ function destination(change) {
         : `<code>${tag(change.to)}</code>`;
 }
 
-export function imageChanges(changes) {
+export function imageChanges(changes, showProject = false) {
     return changes.map(c => `<div class="image-change">
-        <b>${escape(c.service)}</b><span>${escape(c.source ?? 'Tag bleibt gleich')}</span>
+        <b>${showProject ? `${escape(c.project)}/` : ''}${escape(c.service)}</b><span>${escape(c.source ?? 'Tag bleibt gleich')}</span>
         <code title="${escape(c.previous)}">${escape(c.from)} · ${short(c.previous)}</code>
         <code title="${escape(c.digest)}">${icon('next', 15)}<span>${escape(c.to)} · ${short(c.digest)}</span></code>
     </div>`).join('');
 }
 
-function projectView(p, disabled) {
+function projectView(p, disabled, canStart) {
+    const start = service => `<button data-action="start_stack" data-plan="${escape(p.name)}" data-service="${escape(service ?? '')}" ${disabled}>
+        ${icon('play', 15)} ${service ? 'Starten' : 'Stack starten'}<span class="sr"> · ${escape(p.name)}${service ? `/${escape(service)}` : ''}</span></button>`;
     const regular = p.updates.find(u => !u.major);
     const majors = p.updates.filter(u => u.major);
     const rows = p.services.map(s => {
@@ -43,12 +45,14 @@ function projectView(p, disabled) {
                 <code title="${escape(s.digest)}">${escape(s.image)}${change && !change.source ? ` · ${short(s.digest)}` : ''}</code>
                 ${change ? `<span class="destination">${icon('next', 15)}<span class="sr">Ziel:</span>${destination(change)}</span>` : ''}
             </div>
+            ${canStart && s.running < s.replicas ? start(s.name) : ''}
             ${s.note ? `<p>${icon('warning', 15)}${escape(s.note)}</p>` : ''}
         </div>`;
     }).join('');
     return `<section class="project">
         <div class="project-head">
             <h3>${icon('nodes', 17)}${escape(p.name)}</h3>
+            ${canStart && p.services.some(s => s.running < s.replicas) ? start() : ''}
             ${regular ? `<button class="primary" data-action="compose_update" data-plan="${regular.id}" ${disabled}>
                 ${services(regular.changes.length)} aktualisieren<span class="sr"> in ${escape(p.name)}</span></button>` : ''}
         </div>
@@ -77,18 +81,20 @@ export function composeView(t, disabled) {
     const {projects, checked} = plan;
     const all = projects.flatMap(p => p.services);
     const notes = all.filter(s => s.note).length;
+    const skipped = all.filter(s => s.skipped).length;
     const running = all.reduce((n, s) => n + s.running, 0);
     const priority = p => p.updates.some(u => !u.major) ? 0 : p.updates.length ? 1 : 2;
     return `<div class="checked">
         <strong>${projects.length} ${projects.length === 1 ? 'Projekt' : 'Projekte'} · ${services(all.length)}</strong>
-        <span>Geprüft: ${stamp(checked)}</span>
+        <span>Stand: ${stamp(checked)}</span>
     </div>
     ${projects.length ? `<div class="docker-stats">
-        <span>${icon('update', 16)} ${dockerUpdates(t)} mit Updates</span>
+        ${skipped < all.length ? `<span>${icon('update', 16)} ${dockerUpdates(t)} mit Updates</span>` : ''}
+        ${skipped ? `<span>${icon('box', 16)} ${skipped} ohne Versionsprüfung</span>` : ''}
         <span>${icon('pulse', 16)} ${running} Container ${running === 1 ? 'läuft' : 'laufen'}</span>
         ${notes ? `<span>${icon('warning', 16)} ${notes} ${notes === 1 ? 'Hinweis' : 'Hinweise'}</span>` : ''}
     </div>
-    ${[...projects].sort((a, b) => priority(a) - priority(b)).map(p => projectView(p, disabled)).join('')}` :
+    ${[...projects].sort((a, b) => priority(a) - priority(b)).map(p => projectView(p, disabled, !!t.report.inventory)).join('')}` :
     `<div class="empty compose-empty">${icon('nodes', 30)}<h3>Keine Compose-Projekte gefunden</h3>
         <p>Der Agent erkennt laufende und gestoppte Compose-Container. Einzelne Container und Projekte ohne Container erscheinen hier nicht.</p></div>`}`;
 }

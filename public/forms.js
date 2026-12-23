@@ -27,12 +27,12 @@ export function credentials(setup) {
     </section>`;
 }
 
-function frame(title, body) {
+export function frame(title, body) {
     return `<div class="dialog-head"><h2 id="dialog-title" tabindex="-1">${title}</h2>
         <button type="button" class="plain" aria-label="Schließen" data-action="close">${icon('close', 22)}</button></div>${body}`;
 }
 
-function footer(label, action = 'close', danger = false) {
+export function footer(label, action = 'close', danger = false) {
     return `${error}<div class="dialog-foot">
         <button type="button" data-action="${action}">${action === 'close' ? 'Abbrechen' : 'Zurück'}</button>
         <button type="submit" class="${danger ? 'destructive' : 'primary'}">${label}</button>
@@ -95,8 +95,6 @@ export function confirmUpdate(t) {
     const items = plan.packages.updates;
     return frame('Update freigeben', `<form id="upgrade" data-id="${t.id}" data-plan="${plan.id}">
         <p><b>${name(t)}</b> · <code>${address(t)}</code><br>Geprüft: ${stamp(plan.checked)}</p>
-        <p>Der Agent installiert nur die unten aufgeführten Versionen. Ändert sich die Liste, bricht er ab. Er entfernt keine Pakete und startet den Gast nicht neu.</p>
-        ${notice('Dienste können während des Updates neu starten.')}
         <div class="review" tabindex="0">${packageList(items)}</div>
         ${footer(`${packages(items.length)} installieren`)}
     </form>`);
@@ -107,17 +105,42 @@ export function confirmCompose(t, id) {
     const update = plan.projects.flatMap(p => p.updates).find(u => u.id === id);
     const {major, changes} = update;
     const title = major ? 'Major-Update freigeben' : 'Docker-Update freigeben';
-    const movable = changes.some(c => !c.source);
     const edits = changes.some(c => c.source);
     return frame(title, `<form class="compose-approval" id="${major ? 'compose_major' : 'compose_update'}" data-id="${t.id}" data-plan="${id}">
         <div class="proposal" tabindex="0" role="region" aria-label="Geplante Änderungen">
             <p><b>${name(t)} · ${escape(changes[0].project)}</b><br>${services(changes.length)} · Geprüft: ${stamp(plan.checked)}</p>
-            <p>Der Agent lädt die Images${edits ? ', passt die angegebenen Dateien an' : ''} und erstellt nur die aufgeführten Dienste neu. Kurze Ausfälle sind möglich. Es gibt kein automatisches Rollback.</p>
-            ${major ? notice('Eine neue Hauptversion kann Daten oder Konfigurationen ändern. Prüfe vorab die Migrationshinweise und dein Backup.') : ''}
-            ${movable ? notice('Gleichbleibende Tags wie „latest“ können auch neue Hauptversionen enthalten.') : ''}
+            ${edits ? '<p>Der Agent passt die angegebenen Dateien auf dem Gast an.</p>' : ''}
             ${imageChanges(changes)}
         </div>
         ${footer(major ? 'Major-Update starten' : 'Update starten', 'close', major)}
+    </form>`);
+}
+
+export function deploy(t) {
+    return frame('Neuer Stack', `<form id="deploy" data-id="${t.id}" autocomplete="off">
+        <p>${name(t)} · Docker Compose</p>
+        <label>Stack-Name<input name="project" placeholder="intranet" required pattern="[a-z0-9][a-z0-9_\\-]*" maxlength="63" spellcheck="false" title="Kleinbuchstaben, Zahlen, Bindestrich und Unterstrich. Mit Buchstabe oder Zahl beginnen."></label>
+        <label>compose.yaml<textarea name="compose" rows="11" spellcheck="false" required placeholder="services:&#10;  web:&#10;    image: nginx:stable-alpine"></textarea></label>
+        <label>.env <span>(optional)</span><textarea name="env" rows="3" spellcheck="false" placeholder="VERSION=1.0.0"></textarea></label>
+        ${footer('Stack starten')}
+    </form>`);
+}
+
+export function addPackage(t) {
+    return frame('Paket installieren', `<form id="preview" data-id="${t.id}" autocomplete="off">
+        <p>APT · ${name(t)}</p>
+        <label>Paketname<input type="search" name="package" id="package" placeholder="z. B. htop" required minlength="2" maxlength="255" spellcheck="false" autocapitalize="off"></label>
+        <div id="suggestions" aria-live="polite"></div>
+        ${footer('Installation prüfen')}
+    </form>`);
+}
+
+export function installation(t) {
+    const {package: pkg, plan} = t.report.state.install;
+    return frame('Installation prüfen', `<form id="install" data-id="${t.id}" data-plan="${plan.id}">
+        <p><b>${name(t)} · ${escape(pkg)}</b> · ${stamp(plan.checked)}</p>
+        <div class="review" tabindex="0">${packageList(plan.packages.updates)}</div>
+        ${footer('Jetzt installieren')}
     </form>`);
 }
 

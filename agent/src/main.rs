@@ -1,5 +1,7 @@
 mod compose;
+mod inventory;
 mod packages;
+mod work;
 
 use std::env;
 use std::fs;
@@ -13,8 +15,8 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::timeout;
 use updater_link::{
-    Action, Channel, Command, Event, Identity, ImageChange, Job, Outcome, Package, Pin, Progress,
-    Report, ResultCode, State, now,
+    Action, Channel, Command, Event, Identity, Job, Mode, Outcome, Pin, Progress, Report,
+    ResultCode, Stack, State, now, package_name, service_name,
 };
 use uuid::Uuid;
 
@@ -45,19 +47,25 @@ async fn main() -> Result<()> {
         }
         [arg] if arg == "guard" => {
             let state = read_state()?;
-            let plan = state.plan.context("No approved plan")?;
-            ensure!(
-                state
-                    .running
-                    .is_some_and(|p| p.job.action == Action::Upgrade { plan: plan.id }),
-                "No approved upgrade"
-            );
+            let plan = approved_plan(&state).context("No approved plan")?;
             packages::guard(io::stdin().lock(), &plan.packages.updates)
         }
         [arg, bind, pin] if arg == "serve" => serve(bind, pin.parse()?).await,
         _ => bail!(
             "Usage: updater-agent identity | check ADDRESS:PORT | serve ADDRESS:PORT CENTRAL_PIN"
         ),
+    }
+}
+
+fn approved_plan(state: &State) -> Option<&updater_link::Plan> {
+    match &state.running.as_ref()?.job.action {
+        Action::Upgrade { plan } | Action::Install { plan } => {
+            state.plan.as_ref().filter(|p| p.id == *plan)
+        }
+        Action::Maintenance(rule) if rule.mode == Mode::Apply && rule.packages.is_some() => {
+            state.plan.as_ref()
+        }
+        _ => None,
     }
 }
 
@@ -75,10 +83,9 @@ fn reboot_required() -> bool {
 
 fn recover(state: &mut State) {
     if let Some(progress) = state.running.take() {
-        match progress.job.action {
-            Action::Scan | Action::Upgrade { .. } => state.plan = None,
-            _ => state.compose = None,
-        }
+        state.plan = None;
+        state.install = None;
+        state.compose = None;
         state.pending_ack = true;
         state.last = Some(Outcome {
             detail: format!(
@@ -96,9 +103,13 @@ fn recover(state: &mut State) {
 
 async fn serve(bind: &str, pin: Pin) -> Result<()> {
     let identity = Identity::load(Path::new(IDENTITY))?;
-    let listener = TcpListener::bind(bind).await?;
     let mut state = read_state()?;
     recover(&mut state);
+    let inventory = inventory::read().await;
+    if state.compose.is_none() && compose::installed() {
+        state.compose = compose::scan(None, |_| Ok(())).await.ok();
+    }
+    let listener = TcpListener::bind(bind).await?;
     let report = Report {
         hostname: fs::read_to_string("/proc/sys/kernel/hostname")?
             .trim()
@@ -107,6 +118,7 @@ async fn serve(bind: &str, pin: Pin) -> Result<()> {
         arch: env::consts::ARCH.to_owned(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         compose_supported: true,
+        inventory: Some(inventory),
         reboot_required: reboot_required(),
         state,
     };
@@ -149,7 +161,7 @@ async fn network(
 }
 
 enum Work {
-    Run(Job, oneshot::Sender<bool>),
+    Run(Job, Option<Stack>, oneshot::Sender<bool>),
     Ack(Uuid),
 }
 
@@ -169,7 +181,20 @@ async fn session(
                 }
                 command = timeout(Duration::from_secs(30), channel.receive()) => match command?? {
                     Command::Ping => channel.send(&Event::Pong { reboot_required: reboot_required() }).await?,
-                    Command::Run(job) => {
+                    Command::Search { id, prefix } => {
+                        let names = packages::search(&prefix).await.ok();
+                        channel.send(&Event::Packages { id, names }).await?;
+                    }
+                    command @ (Command::Run(_) | Command::Deploy { .. }) => {
+                        let (job, stack) = match command {
+                            Command::Run(job) => (job, None),
+                            Command::Deploy { id, stack } => {
+                                let action = Action::Deploy { project: stack.project.clone() };
+                                (Job { id, action }, Some(stack))
+                            }
+                            _ => unreachable!(),
+                        };
+                        let id = job.id;
                         // Don't wait behind a running install. Only the worker can
                         // accept a new job, even when two frames arrive together.
                         if reports.borrow().state.running.is_some() {
@@ -177,9 +202,9 @@ async fn session(
                             continue;
                         }
                         let (reply, accepted) = oneshot::channel();
-                        commands.send(Work::Run(job, reply)).await?;
+                        commands.send(Work::Run(job, stack, reply)).await?;
                         if !accepted.await? {
-                            channel.send(&Event::Rejected(job.id)).await?;
+                            channel.send(&Event::Rejected(id)).await?;
                         }
                     }
                     Command::Ack(id) => commands.send(Work::Ack(id)).await?,
@@ -197,7 +222,27 @@ fn accepts(state: &State, job: &Job) -> bool {
             .as_ref()
             .is_some_and(|r| r.progress.job.id == job.id)
         && match job.action {
-            Action::Scan | Action::ComposeScan => true,
+            Action::Scan | Action::ComposeScan | Action::Inventory => true,
+            Action::Preview { ref package } => package_name(package),
+            Action::Install { plan } => state
+                .install
+                .as_ref()
+                .is_some_and(|p| p.plan.id == plan && !p.plan.packages.updates.is_empty()),
+            Action::StartService { ref unit } => service_name(unit),
+            Action::StartStack {
+                ref project,
+                ref service,
+            } => state.compose.as_ref().is_some_and(|plan| {
+                plan.projects.iter().any(|p| {
+                    p.name == *project
+                        && p.services.iter().any(|s| {
+                            s.running < s.replicas
+                                && service.as_ref().is_none_or(|name| s.name == *name)
+                        })
+                })
+            }),
+            Action::Deploy { .. } => true,
+            Action::Maintenance(ref rule) => rule.valid(),
             Action::Upgrade { plan } => state
                 .plan
                 .as_ref()
@@ -220,10 +265,13 @@ impl Worker {
         let mut stop = signal(SignalKind::terminate())?;
         self.publish()?;
         if self.report.state.last.is_none() {
-            self.execute(Job {
-                id: Uuid::new_v4(),
-                action: Action::Scan,
-            })
+            self.execute(
+                Job {
+                    id: Uuid::new_v4(),
+                    action: Action::Scan,
+                },
+                None,
+            )
             .await?;
         }
         loop {
@@ -231,10 +279,11 @@ impl Worker {
             tokio::select! {
                 _ = stop.recv() => return Ok(()),
                 command = jobs.recv() => match command.context("Network task stopped")? {
-                    Work::Run(job, reply) => {
-                        let allowed = accepts(&self.report.state, &job);
+                    Work::Run(job, stack, reply) => {
+                        let allowed = accepts(&self.report.state, &job)
+                            && (matches!(job.action, Action::Deploy { .. }) == stack.is_some());
                         if reply.send(allowed).is_ok() && allowed {
-                            self.execute(job).await?;
+                            self.execute(job, stack).await?;
                         }
                     }
                     Work::Ack(id) if self.report.state.last.as_ref().is_some_and(|r| r.progress.job.id == id) => {
@@ -267,24 +316,18 @@ impl Worker {
         self.publish()
     }
 
-    async fn execute(&mut self, job: Job) -> Result<()> {
+    async fn execute(&mut self, job: Job, stack: Option<Stack>) -> Result<()> {
         self.report.state.running = Some(Progress {
-            job,
+            job: job.clone(),
             started: now(),
-            step: match job.action {
-                Action::Scan | Action::Upgrade { .. } => "Paketquellen aktualisieren",
-                Action::ComposeScan => "Compose-Projekte erkennen",
-                _ => "Compose-Projekt erneut prüfen",
-            }
-            .to_owned(),
+            step: "Auftrag gestartet".to_owned(),
         });
         self.publish()?;
         let mut changes = Vec::new();
         let mut images = Vec::new();
-        let result = match job.action {
-            Action::Scan | Action::Upgrade { .. } => self.packages(job.action, &mut changes).await,
-            _ => self.compose(job.action, &mut images).await,
-        };
+        let result = self
+            .perform(job.action, stack, &mut changes, &mut images)
+            .await;
         let (result, detail) = match result {
             Ok(detail) => (ResultCode::Success, detail),
             Err(error) => {
@@ -304,76 +347,6 @@ impl Worker {
         });
         state.pending_ack = true;
         self.publish()
-    }
-
-    async fn compose(&mut self, action: Action, images: &mut Vec<ImageChange>) -> Result<String> {
-        let previous = self.report.state.compose.take();
-        if let Action::ComposeUpdate { plan } | Action::ComposeMajor { plan } = action {
-            let (project, update) = previous
-                .as_ref()
-                .and_then(|p| p.proposal(plan, matches!(action, Action::ComposeMajor { .. })))
-                .context("Keine passende Freigabe. Docker erneut prüfen.")?;
-            compose::apply(project, update, |s| self.step(s))
-                .await
-                .map_err(|error| anyhow::anyhow!("{}: {error}", project.name))?;
-            images.clone_from(&update.changes);
-            self.step("Docker-Stand aktualisieren")?;
-        }
-        let current = compose::scan(|s| self.step(s)).await.map_err(|error| {
-            if images.is_empty() {
-                error
-            } else {
-                anyhow::anyhow!(
-                    "Update installiert und geprüft. Erneute Docker-Prüfung fehlgeschlagen: {error}"
-                )
-            }
-        })?;
-        let detail = if images.is_empty() {
-            compose::summary(&current)
-        } else {
-            match images.len() {
-                1 => "1 Dienst aktualisiert und gestartet.".to_owned(),
-                n => format!("{n} Dienste aktualisiert und gestartet."),
-            }
-        };
-        self.report.state.compose = Some(current);
-        Ok(detail)
-    }
-
-    async fn packages(&mut self, action: Action, changes: &mut Vec<Package>) -> Result<String> {
-        let approved = self.report.state.plan.take();
-        packages::refresh().await?;
-        self.step("Updates und Abhängigkeiten prüfen")?;
-        let current = packages::inspect().await?;
-        if action == Action::Scan {
-            let n = current.packages.updates.len();
-            self.report.state.plan = Some(current);
-            return Ok(match n {
-                0 => "Keine Pakete zur Installation bereit.".to_owned(),
-                1 => "1 Paket zur Installation bereit.".to_owned(),
-                n => format!("{n} Pakete zur Installation bereit."),
-            });
-        }
-        let approved = approved.context("Kein Paketstand freigegeben.")?;
-        if approved.packages != current.packages {
-            self.report.state.plan = Some(current);
-            bail!(
-                "Paketstand geändert. Nichts installiert. Neue Liste prüfen und erneut freigeben."
-            );
-        }
-        self.report.state.plan = Some(approved);
-        self.step("Pakete installieren")?;
-        let install = packages::install().await;
-        self.report.state.plan = None;
-        install?;
-        self.step("Installation kontrollieren")?;
-        packages::verify(&current.packages.updates).await?;
-        *changes = current.packages.updates;
-        self.report.state.plan = Some(packages::inspect().await?);
-        Ok(match changes.len() {
-            1 => "1 Paket installiert und geprüft.".to_owned(),
-            n => format!("{n} Pakete installiert und geprüft."),
-        })
     }
 }
 
@@ -435,7 +408,7 @@ mod tests {
         let approved = job(Action::ComposeMajor { plan });
         assert!(accepts(&state, &approved));
         state.running = Some(Progress {
-            job: approved,
+            job: approved.clone(),
             started: 2,
             step: "Start".into(),
         });
@@ -453,7 +426,7 @@ mod tests {
         };
         let mut state = State {
             running: Some(Progress {
-                job,
+                job: job.clone(),
                 started: 1,
                 step: "Test".into(),
             }),
@@ -468,7 +441,7 @@ mod tests {
         assert!(!accepts(&state, &job));
         let retry = Job {
             id: Uuid::new_v4(),
-            ..job
+            ..job.clone()
         };
         assert!(!accepts(&state, &retry));
         state.pending_ack = false;

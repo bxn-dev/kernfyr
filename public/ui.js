@@ -27,6 +27,9 @@ const paths = {
     hide: 'm3 3 18 18 M6 6q-3 2-4 6s4 7 10 7q3 0 5-2M10 5q7-1 12 7l-2 3M10 10a3 3 0 0 0 4 4',
     nodes: 'M8 3h8v6H8z M2 16h7v5H2z M15 16h7v5h-7z M12 9v4m-7 3v-3h14v3',
     pulse: 'M2 12h5l3-9 4 18 3-9h5',
+    settings: 'M3 7h3m5 0h10M3 17h10m5 0h3 M11 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0 M18 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0',
+    calendar: 'M4 5h16v16H4z M8 3v4m8-4v4M4 10h16 M8 15l3 3 5-5',
+    edit: 'M4 16 16 4a2.8 2.8 0 0 1 4 4L8 20l-5 1z M14 6l4 4',
 };
 
 export function icon(name, size = 18) {
@@ -61,7 +64,7 @@ export function packageList(items) {
         <thead><tr><th>Paket</th><th>Installiert</th><th>Zielversion</th></tr></thead>
         <tbody>${items.map(p => `<tr>
             <th scope="row"><span>${escape(p.name)}</span>${p.security ? `<small class="security">${icon('shield', 15)} Sicherheit</small>` : ''}</th>
-            <td>${p.from ? escape(p.from) : '<span class="new">Neue Abhängigkeit</span>'}</td>
+            <td>${p.from ? escape(p.from) : '<span class="new">Neuinstallation</span>'}</td>
             <td>${icon('next', 15)}<span>${escape(p.to)}</span></td>
         </tr>`).join('')}</tbody>
     </table>`;

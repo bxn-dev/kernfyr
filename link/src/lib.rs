@@ -1,12 +1,14 @@
 //! Authenticated controller-to-agent channel and update protocol.
 
 mod transport;
+mod work;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 pub use transport::{Channel, Identity, Pin, checksum};
 use uuid::Uuid;
+pub use work::{Maintenance, Mode, Selection, Stack, package_name, service_name};
 
 pub fn now() -> i64 {
     SystemTime::now()
@@ -15,31 +17,63 @@ pub fn now() -> i64 {
         .as_secs() as i64
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub enum Command {
     Ping,
     Run(Job),
+    Deploy { id: Uuid, stack: Stack },
+    Search { id: Uuid, prefix: String },
     Ack(Uuid),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Event {
-    Pong { reboot_required: bool },
+    Pong {
+        reboot_required: bool,
+    },
     State(Box<Report>),
     Rejected(Uuid),
+    Packages {
+        id: Uuid,
+        names: Option<Vec<String>>,
+    },
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Action {
     Scan,
-    Upgrade { plan: Uuid },
+    Upgrade {
+        plan: Uuid,
+    },
     ComposeScan,
-    ComposeUpdate { plan: Uuid },
-    ComposeMajor { plan: Uuid },
+    ComposeUpdate {
+        plan: Uuid,
+    },
+    ComposeMajor {
+        plan: Uuid,
+    },
+    Inventory,
+    Preview {
+        package: String,
+    },
+    Install {
+        plan: Uuid,
+    },
+    StartService {
+        unit: String,
+    },
+    StartStack {
+        project: String,
+        service: Option<String>,
+    },
+    Deploy {
+        project: String,
+    },
+    Maintenance(Box<Maintenance>),
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Job {
     pub id: Uuid,
     pub action: Action,
@@ -94,6 +128,25 @@ pub struct Plan {
     pub packages: Packages,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct InstallPlan {
+    pub package: String,
+    pub plan: Plan,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Inventory {
+    pub checked: i64,
+    pub packages: Option<Vec<String>>,
+    pub services: Option<Vec<Service>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Service {
+    pub unit: String,
+    pub active: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ImageChange {
     pub project: String,
@@ -120,6 +173,8 @@ pub struct ComposeService {
     pub replicas: usize,
     pub digest: String,
     pub note: Option<String>,
+    #[serde(default)]
+    pub skipped: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -151,6 +206,7 @@ impl ComposePlan {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct State {
     pub plan: Option<Plan>,
+    pub install: Option<InstallPlan>,
     pub compose: Option<ComposePlan>,
     pub running: Option<Progress>,
     pub last: Option<Outcome>,
@@ -165,6 +221,7 @@ pub struct Report {
     pub version: String,
     #[serde(default)]
     pub compose_supported: bool,
+    pub inventory: Option<Inventory>,
     pub reboot_required: bool,
     pub state: State,
 }
