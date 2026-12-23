@@ -319,6 +319,11 @@ nav a[aria-current]::after {
 .checked { margin-bottom: 14px; color: var(--muted); gap: 4px 12px; font-size: var(--small) }
 .checked strong { color: var(--text); font-size: var(--body) }
 .excluded { font-size: .875rem; margin: 8px 0 }
+.removals { margin-bottom: 16px; overflow-wrap: anywhere }
+.removals h3 { font-size: .875rem; color: var(--amber) }
+.removals ul { padding: 0; list-style: none }
+.removals li { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: var(--small); padding-top: 6px }
+.removals li code + code { color: var(--muted) }
 .packages {
     font: 400 var(--small)/1.65 var(--mono);
     color: var(--dim);
@@ -483,6 +488,7 @@ dialog p + p, dialog label + p, .command + p { margin-top: 12px }
 .endpoint { display: grid; grid-template-columns: 1fr 94px; gap: 12px }
 .endpoint label { min-width: 0; margin-bottom: 0 }
 .review { max-height: 38vh; margin-top: 18px; overflow-y: auto }
+.review + p, #scope-hint { margin-top: 10px }
 dialog[open]:has(.compose-approval), .compose-approval { display: flex; flex-direction: column }
 .compose-approval { min-height: 6rem }
 .proposal { overflow-y: auto }
@@ -565,6 +571,11 @@ input[type=checkbox] {
     cursor: pointer;
 }
 .opt-in { font-size: 1rem; margin-top: 0 }
+#settings fieldset + fieldset { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 12px }
+#settings legend { float: left; width: 100%; color: var(--muted); margin-bottom: 4px }
+#settings label { clear: both; margin-bottom: 0 }
+#settings label + p { margin-top: 2px }
+#settings .dialog-foot { margin-top: 16px }
 .opt-in input {
     appearance: none;
     width: 42px;

@@ -12,10 +12,25 @@ const option = (key, title, current) => `<option value="${key}" ${key === curren
 const sortedGroups = data => Object.entries(data.automation.groups).sort(([, a], [, b]) => a.name.localeCompare(b.name, 'de'));
 
 export function settings({automation}) {
+    const {apt} = automation;
     return frame('Einstellungen', `<form id="settings">
-        <label class="opt-in"><input type="checkbox" name="allow_major" role="switch" ${checked(automation.allow_major)}>
-            Docker-Major-Updates automatisch installieren</label>
-        <p>Gilt für alle Jobs mit „Prüfen und aktualisieren“. Ausgeschaltet bleiben neue Hauptversionen von Versions-Tags auf manuelle Freigabe beschränkt.</p>
+        <fieldset><legend>APT · Systemupdates</legend>
+            <label class="opt-in"><input type="checkbox" name="allow_removals" role="switch" aria-describedby="removal-hint" ${checked(apt.allow_removals)}>
+                Nötige Paketentfernungen erlauben</label>
+            <p id="removal-hint">Proxmox VE und Raspberry Pi OS nutzen <code>full-upgrade</code>. Ohne diese Erlaubnis stoppt das Update, wenn APT Pakete entfernen müsste.</p>
+        </fieldset>
+        <fieldset><legend>Nach jedem APT-Update</legend>
+            <label class="opt-in"><input type="checkbox" name="autoremove" role="switch" aria-describedby="cleanup-hint" ${checked(apt.autoremove)}>
+                Verwaiste Abhängigkeiten entfernen</label>
+            <label class="opt-in"><input type="checkbox" name="autoclean" role="switch" aria-describedby="cleanup-hint" ${checked(apt.autoclean)}>
+                Veraltete Downloads aus dem APT-Cache löschen</label>
+            <p id="cleanup-hint">Die Bereinigung gilt für das ganze System, auch bei einer Paketauswahl und nach fehlgeschlagenen Updates. Reine Prüfungen ändern nichts.</p>
+        </fieldset>
+        <fieldset><legend>Docker · Wartungsjobs</legend>
+            <label class="opt-in"><input type="checkbox" name="allow_major" role="switch" aria-describedby="major-hint" ${checked(automation.allow_major)}>
+                Major-Updates automatisch installieren</label>
+            <p id="major-hint">Andernfalls gibst du neue Hauptversionen einzeln frei.</p>
+        </fieldset>
         ${footer('Speichern')}
     </form>`);
 }
@@ -78,7 +93,7 @@ function ruleRow([id, rule], {automation, targets}) {
                 <button class="plain" data-action="rule" data-plan="${id}" title="Job bearbeiten" aria-label="Job ${label} bearbeiten" ${active ? 'disabled' : ''}>${icon('edit')}</button>
             </div>
         </div>
-        <div class="job-scope">${scopeSummary(spec.packages, 'Debian')}${scopeSummary(spec.docker, 'Docker')}</div>
+        <div class="job-scope">${scopeSummary(spec.packages, 'APT')}${scopeSummary(spec.docker, 'Docker')}</div>
         ${lastRun(id, last, targets)}
     </article>`;
 }
@@ -181,7 +196,8 @@ export function ruleEditor(data, id) {
             </select></label>
         </div>
         <label class="pilot"><input type="checkbox" name="pilot" ${checked(spec.pilot)}>Erst auf einem erreichbaren System testen</label>
-        ${scopeSelect('packages', 'Debian-Pakete', spec.packages)}
+        ${scopeSelect('packages', 'APT-Pakete', spec.packages)}
+        ${data.automation.apt.autoremove ? '<p id="scope-hint" hidden>Nach dem Update entfernt APT verwaiste Abhängigkeiten auf dem ganzen System, auch außerhalb der Auswahl.</p>' : ''}
         ${scopeSelect('docker', 'Docker', spec.docker)}
         ${scheduleFields(spec.schedule)}
         ${editorFooter('rule', id)}
@@ -234,9 +250,15 @@ export function setupRule(form, data, id) {
         return data.targets.filter(t => !members || members.includes(t.id));
     };
     const scopes = form.querySelectorAll('.scope');
+    const hint = form.querySelector('#scope-hint');
+    const showHint = () => {
+        if (hint) hint.hidden = fields.mode.value !== 'apply' || !['only', 'except'].includes(fields.packages.value);
+    };
+    fields.mode.onchange = showHint;
     const update = (scope, names) => {
         const picker = scope.querySelector('.picker');
         const kind = scope.querySelector('select').value;
+        showHint();
         picker.hidden = kind === 'off' || kind === 'all';
         if (!picker.hidden && !picker.dataset.loaded) {
             const selected = names ?? Array.from(picker.querySelectorAll('input:checked'), el => el.value);
@@ -268,7 +290,9 @@ export function setupRule(form, data, id) {
 export function automationEdit(form) {
     const values = new FormData(form);
     const edit = {action: form.id, id: form.dataset.id || undefined};
-    if (form.id === 'settings') return {...edit, allow_major: values.has('allow_major')};
+    if (form.id === 'settings') return {...edit, allow_major: values.has('allow_major'), apt: {
+        allow_removals: values.has('allow_removals'), autoremove: values.has('autoremove'), autoclean: values.has('autoclean'),
+    }};
     if (form.id === 'group') return {...edit, group: {name: values.get('title').trim(), targets: values.getAll('targets')}};
     if (form.id !== 'rule') return edit;
     const scope = key => {

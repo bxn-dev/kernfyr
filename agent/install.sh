@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run as root on the Debian guest, not on the controller.
+# Run as root on the APT system, not on the controller.
 set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
@@ -10,12 +10,14 @@ die() {
 }
 
 source=
+from=
 central=
 digest=
 listen=0.0.0.0:9443
 while [ "$#" -gt 0 ]; do
     [ "$#" -ge 2 ] || die "Wert für $1 fehlt."
     case "$1" in
+        --from) from=$2 ;;
         --source) source=$2 ;;
         --central) central=$2 ;;
         --sha256) digest=$2 ;;
@@ -27,13 +29,23 @@ done
 
 [ "$(id -u)" -eq 0 ] || die "Als root ausführen."
 [ -d /run/systemd/system ] || die "Der Gast benötigt systemd."
-grep -qx 'ID=debian' /etc/os-release && grep -Eq '^VERSION_CODENAME=(bookworm|trixie)$' /etc/os-release ||
-    die "Dieser Agent benötigt Debian 12 oder 13."
+if [ -n "$from" ]; then
+    [ -z "$source$digest" ] || die "--from nicht mit --source oder --sha256 kombinieren."
+    # Use the userspace ABI: a 32-bit Pi OS may boot a 64-bit kernel.
+    arch=$(dpkg --print-architecture) || die "Die Installation benötigt dpkg."
+    case "$arch" in
+        amd64) digest=@sha256-amd64@ ;;
+        arm64) digest=@sha256-arm64@ ;;
+        armhf) digest=@sha256-armhf@ ;;
+        *) die "Nicht unterstützte Architektur: $arch. Verfügbar: amd64, arm64, armhf." ;;
+    esac
+    source=${from%/}/updater-agent-$arch
+fi
 for hash in "$central" "$digest"; do
     [ "${#hash}" -eq 64 ] && printf '%s' "$hash" | grep -Eq '^[0-9a-f]{64}$' ||
-        die "Fingerabdruck der Zentrale (--central) und Prüfsumme (--sha256) aus der Zentrale übernehmen."
+        die "Installationsskript und Befehl aus der Zentrale übernehmen."
 done
-[ -n "$source" ] || die "Mit --source die lokale Datei oder Downloadadresse angeben."
+[ -n "$source" ] || die "Mit --from das Verzeichnis oder die Downloadadresse angeben."
 
 bin=/usr/local/sbin/updater-agent
 unit=/etc/systemd/system/updater-agent.service
@@ -55,6 +67,8 @@ esac
 printf '%s  %s\n' "$digest" "$tmp/agent" | sha256sum --check --status ||
     die "Prüfsumme falsch. Nichts installiert. Datei und Befehl erneut aus der Zentrale laden."
 chmod 755 "$tmp/agent"
+platform=$("$tmp/agent" platform) ||
+    die "Systemprüfung fehlgeschlagen. Prüfe Distribution, CPU-Architektur und libssl.so.3. Fehlt die Bibliothek unter Ubuntu 26.10: apt-get install libssl3t64"
 
 install -d -m 0700 -o root -g root "$state"
 if [ -f "$unit" ] && ! grep -Fq " $central" "$unit"; then
@@ -73,7 +87,7 @@ if ! "$tmp/agent" check "$listen"; then
 fi
 cat > "$tmp/unit" <<EOF
 [Unit]
-Description=Updater Debian agent
+Description=Updater APT agent
 Wants=network-online.target
 After=network-online.target
 
@@ -94,5 +108,5 @@ mv -f "$tmp/agent" "$bin"
 install -m 0644 "$tmp/unit" "$unit"
 systemctl daemon-reload
 systemctl enable --now updater-agent.service
-printf '\nAgent: %s\nFingerprint (SHA-256): %s\n' "$listen" "$fingerprint"
+printf '\nSystem: %s\nAgent: %s\nFingerprint (SHA-256): %s\n' "$platform" "$listen" "$fingerprint"
 printf 'Port nur für die Zentrale öffnen. In der Zentrale Adresse, Port und Fingerabdruck eintragen.\n'

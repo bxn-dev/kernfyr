@@ -15,8 +15,8 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::timeout;
 use updater_link::{
-    Action, Channel, Command, Event, Identity, Job, Mode, Outcome, Pin, Progress, Report,
-    ResultCode, Stack, State, now, package_name, service_name,
+    Action, AptChanges, AptMethod, Channel, Command, Event, Identity, Job, Mode, Outcome, Pin,
+    Plan, Progress, Report, ResultCode, Selection, Stack, State, now, package_name, service_name,
 };
 use uuid::Uuid;
 
@@ -45,28 +45,49 @@ async fn main() -> Result<()> {
             println!("{}", Identity::load(Path::new(IDENTITY))?.pin);
             Ok(())
         }
+        [arg] if arg == "platform" => {
+            println!("{}", packages::Platform::detect().await?.name);
+            Ok(())
+        }
         [arg] if arg == "guard" => {
             let state = read_state()?;
             let plan = approved_plan(&state).context("No approved plan")?;
-            packages::guard(io::stdin().lock(), &plan.packages.updates)
+            packages::guard(io::stdin().lock(), &plan.packages)
         }
         [arg, bind, pin] if arg == "serve" => serve(bind, pin.parse()?).await,
         _ => bail!(
-            "Usage: updater-agent identity | check ADDRESS:PORT | serve ADDRESS:PORT CENTRAL_PIN"
+            "Usage: updater-agent platform | identity | check ADDRESS:PORT | serve ADDRESS:PORT CENTRAL_PIN"
         ),
     }
 }
 
-fn approved_plan(state: &State) -> Option<&updater_link::Plan> {
-    match &state.running.as_ref()?.job.action {
-        Action::Upgrade { plan } | Action::Install { plan } => {
-            state.plan.as_ref().filter(|p| p.id == *plan)
+fn approved_plan(state: &State) -> Option<&Plan> {
+    let active = state.plan.as_ref()?;
+    let packages = &active.packages;
+    let method = packages.method;
+    let (apt, system) = match &state.running.as_ref()?.job.action {
+        Action::Install { plan } => {
+            return (*plan == active.id
+                && method == AptMethod::Install
+                && packages.removals.is_empty())
+            .then_some(active);
         }
-        Action::Maintenance(rule) if rule.mode == Mode::Apply && rule.packages.is_some() => {
-            state.plan.as_ref()
+        Action::Upgrade { plan, apt } if *plan == active.id || method == AptMethod::Autoremove => {
+            (apt, true)
         }
-        _ => None,
+        Action::Maintenance(rule) if rule.mode == Mode::Apply => {
+            (&rule.apt, matches!(rule.packages.as_ref()?, Selection::All))
+        }
+        _ => return None,
+    };
+    match method {
+        AptMethod::Upgrade => system && packages.removals.is_empty(),
+        AptMethod::FullUpgrade => system && (apt.allow_removals || packages.removals.is_empty()),
+        AptMethod::Selected => !system && packages.removals.is_empty(),
+        AptMethod::Autoremove => apt.autoremove && packages.updates.is_empty(),
+        AptMethod::Install => false,
     }
+    .then_some(active)
 }
 
 fn read_state() -> Result<State> {
@@ -95,7 +116,7 @@ fn recover(state: &mut State) {
             progress,
             finished: now(),
             result: ResultCode::Unknown,
-            changes: Vec::new(),
+            packages: AptChanges::default(),
             images: Vec::new(),
         });
     }
@@ -114,7 +135,10 @@ async fn serve(bind: &str, pin: Pin) -> Result<()> {
         hostname: fs::read_to_string("/proc/sys/kernel/hostname")?
             .trim()
             .to_owned(),
-        os: packages::release_info("PRETTY_NAME")?,
+        os: packages::Platform::detect()
+            .await
+            .map(|p| p.name)
+            .unwrap_or_else(|_| "APT-System".into()),
         arch: env::consts::ARCH.to_owned(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         compose_supported: true,
@@ -243,10 +267,11 @@ fn accepts(state: &State, job: &Job) -> bool {
             }),
             Action::Deploy { .. } => true,
             Action::Maintenance(ref rule) => rule.valid(),
-            Action::Upgrade { plan } => state
-                .plan
-                .as_ref()
-                .is_some_and(|p| p.id == plan && !p.packages.updates.is_empty()),
+            Action::Upgrade { plan, apt } => state.plan.as_ref().is_some_and(|p| {
+                p.id == plan
+                    && p.packages.pending()
+                    && (apt.allow_removals || p.packages.removals.is_empty())
+            }),
             Action::ComposeUpdate { plan } | Action::ComposeMajor { plan } => state
                 .compose
                 .as_ref()
@@ -323,7 +348,7 @@ impl Worker {
             step: "Auftrag gestartet".to_owned(),
         });
         self.publish()?;
-        let mut changes = Vec::new();
+        let mut changes = AptChanges::default();
         let mut images = Vec::new();
         let result = self
             .perform(job.action, stack, &mut changes, &mut images)
@@ -342,7 +367,7 @@ impl Worker {
             finished: now(),
             result,
             detail,
-            changes,
+            packages: changes,
             images,
         });
         state.pending_ack = true;
@@ -353,7 +378,7 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use updater_link::{ComposePlan, ComposeProject, ComposeUpdate};
+    use updater_link::{AptPolicy, ComposePlan, ComposeProject, ComposeUpdate, Packages, Removal};
 
     #[test]
     fn reports_and_pending_outcomes_from_v01_still_load() -> Result<()> {
@@ -373,6 +398,77 @@ mod tests {
         assert!(report.state.pending_ack);
         assert!(report.state.last.unwrap().images.is_empty());
         Ok(())
+    }
+
+    #[test]
+    fn old_jobs_never_grant_new_removal_or_cleanup_rights() -> Result<()> {
+        let id = Uuid::new_v4();
+        let upgrade: Action = serde_json::from_value(serde_json::json!({
+            "kind": "upgrade", "plan": id
+        }))?;
+        let maintenance: Action = serde_json::from_value(serde_json::json!({
+            "kind": "maintenance", "rule": id, "name": "Alt", "mode": "apply",
+            "packages": {"kind":"all"}, "allow_major": false
+        }))?;
+        let Action::Maintenance(rule) = maintenance else {
+            panic!("expected maintenance");
+        };
+        let off = AptPolicy {
+            allow_removals: false,
+            autoremove: false,
+            autoclean: false,
+        };
+        assert_eq!(rule.apt, off);
+        assert_eq!(upgrade, Action::Upgrade { plan: id, apt: off });
+        Ok(())
+    }
+
+    #[test]
+    fn removal_approval_is_specific_to_the_plan_and_update_phase() {
+        let id = Uuid::new_v4();
+        let test = |plan, method, allow_removals, autoremove| {
+            let apt = AptPolicy {
+                allow_removals,
+                autoremove,
+                autoclean: true,
+            };
+            let state = State {
+                running: Some(Progress {
+                    job: Job {
+                        id: Uuid::new_v4(),
+                        action: Action::Upgrade { plan, apt },
+                    },
+                    started: 1,
+                    step: String::new(),
+                }),
+                plan: Some(Plan {
+                    id,
+                    checked: 1,
+                    packages: Packages {
+                        method,
+                        removals: vec![Removal {
+                            name: "old".into(),
+                            arch: "arm64".into(),
+                            version: "1".into(),
+                        }],
+                        updates: vec![],
+                        held: vec![],
+                        kept: vec![],
+                    },
+                }),
+                ..State::default()
+            };
+            approved_plan(&state).is_some()
+        };
+        let another = Uuid::new_v4();
+        assert!(!test(another, AptMethod::FullUpgrade, true, true));
+        assert!(test(id, AptMethod::FullUpgrade, true, false));
+        assert!(!test(id, AptMethod::FullUpgrade, false, true));
+        assert!(test(another, AptMethod::Autoremove, false, true));
+        assert!(!test(another, AptMethod::Autoremove, true, false));
+        for method in [AptMethod::Upgrade, AptMethod::Selected, AptMethod::Install] {
+            assert!(!test(id, method, true, true));
+        }
     }
 
     #[test]

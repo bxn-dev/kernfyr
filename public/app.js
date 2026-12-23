@@ -284,7 +284,7 @@ async function action(button) {
         }
         case 'installation': return show(installation(target));
         case 'remove': return show(confirmRemoval(target));
-        case 'upgrade': return show(confirmUpdate(target));
+        case 'upgrade': return show(confirmUpdate(target, data.automation.apt));
         case 'compose_update':
         case 'compose_major': return show(confirmCompose(target, button.dataset.plan));
         case 'compose_scan':

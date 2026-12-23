@@ -31,9 +31,18 @@ pub fn configure() -> ApplicationBuilder {
 }
 
 fn web(route: &mut Router) {
-    // Both artifacts are generic: no credentials or deployment-specific pins.
+    // Downloads are generic: no credentials or deployment-specific pins.
     route.get("/download/updater-agent", async || {
         File::download(fleet::BINARY)
+    });
+    route.get("/download/updater-agent-amd64", async || {
+        File::download("dist/updater-agent-amd64")
+    });
+    route.get("/download/updater-agent-arm64", async || {
+        File::download("dist/updater-agent-arm64")
+    });
+    route.get("/download/updater-agent-armhf", async || {
+        File::download("dist/updater-agent-armhf")
     });
     route.get("/download/install.sh", async || {
         File::download(fleet::INSTALLER)

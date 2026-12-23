@@ -69,3 +69,9 @@ export function packageList(items) {
         </tr>`).join('')}</tbody>
     </table>`;
 }
+
+export function removalList(items, title) {
+    if (!items?.length) return '';
+    return `<div class="removals"><h3>${title} · ${packages(items.length)}</h3>
+        <ul>${items.map(p => `<li><code>${escape(p.name)}:${escape(p.arch)}</code> <code>${escape(p.version)}</code></li>`).join('')}</ul></div>`;
+}

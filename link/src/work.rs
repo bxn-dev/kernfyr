@@ -32,6 +32,35 @@ pub enum Mode {
     Apply,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AptPolicy {
+    pub allow_removals: bool,
+    pub autoremove: bool,
+    pub autoclean: bool,
+}
+
+impl Default for AptPolicy {
+    fn default() -> Self {
+        Self {
+            allow_removals: true,
+            autoremove: true,
+            autoclean: true,
+        }
+    }
+}
+
+impl AptPolicy {
+    // Older controllers never authorized removals or post-update hooks.
+    pub fn legacy() -> Self {
+        Self {
+            allow_removals: false,
+            autoremove: false,
+            autoclean: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Maintenance {
     pub rule: Uuid,
@@ -40,6 +69,8 @@ pub struct Maintenance {
     pub packages: Option<Selection>,
     pub docker: Option<Selection>,
     pub allow_major: bool,
+    #[serde(default = "AptPolicy::legacy")]
+    pub apt: AptPolicy,
 }
 
 impl Maintenance {

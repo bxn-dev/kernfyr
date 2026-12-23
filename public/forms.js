@@ -1,4 +1,4 @@
-import { address, brand, escape, icon, name, notice, packageList, packages, stamp } from './ui.js';
+import { address, brand, escape, icon, name, notice, packageList, packages, removalList, stamp } from './ui.js';
 import { imageChanges, services } from './compose.js';
 
 const error = '<p class="form-error" role="alert"></p>';
@@ -45,25 +45,24 @@ function steps(second) {
 }
 
 export function install(central, local) {
-    // Both fingerprints and hashes come from the authenticated overview.
-    // Never run an unverified downloaded script as root.
+    // The verified installer contains the expected hash for each architecture.
     const verify = `printf '%s  install.sh\\n' '${central.installer}' | sha256sum -c -`;
-    const args = `--central ${central.pin} --sha256 ${central.binary}`;
     const origin = location.origin;
+    const run = `sh install.sh --from ${local ? '.' : `'${origin}/download'`} --central ${central.pin}`;
     const command = local
-        ? `${verify} &&\nsh install.sh --source ./updater-agent ${args}`
-        : `(\n  set -e\n  dir=$(mktemp -d)\n  trap 'rm -rf "$dir"' EXIT\n  cd "$dir"\n  curl -fsS '${origin}/download/install.sh' -o install.sh\n  ${verify}\n  sh install.sh --source '${origin}/download/updater-agent' ${args}\n)`;
+        ? `${verify} &&\n${run}`
+        : `(\n  set -e\n  dir=$(mktemp -d)\n  trap 'rm -rf "$dir"' EXIT\n  cd "$dir"\n  curl -fsS '${origin}/download/install.sh' -o install.sh\n  ${verify}\n  ${run}\n)`;
     return frame('System hinzufügen', `
         ${steps(false)}
-        <p>Für Debian 12 oder 13 mit systemd, <code>libssl.so.3</code> und <code>${escape(central.arch)}</code>. Gib TCP-Port <code>9443</code> nur für die Zentrale frei.</p>
+        <p>Debian 12/13, Ubuntu 22.04/24.04/26.04/26.10, Proxmox VE 8/9 oder Raspberry Pi OS 12/13 mit systemd und <code>libssl.so.3</code> (Ubuntu 26.10: <code>libssl3t64</code>). Gib TCP-Port <code>9443</code> nur für die Zentrale frei.</p>
         <div class="switch" role="group" aria-label="Installationsart">
             <button data-action="url" aria-pressed="${!local}">Per Download</button>
             <button data-action="local" aria-pressed="${local}">Lokale Dateien</button>
         </div>
-        ${local ? `<p>Kopiere beide Dateien in ein eigenes Verzeichnis auf dem Gast. Führe dort den Befehl als root aus.</p>
+        ${local ? `<p>Prüfe mit <code>dpkg --print-architecture</code> die Architektur. Kopiere <code>install.sh</code> und den passenden Agenten in ein Verzeichnis auf dem Zielsystem. Führe dort den Befehl als root aus.</p>
             <div class="files"><a href="/download/install.sh" download="install.sh">${icon('download')} install.sh</a>
-            <a href="/download/updater-agent" download="updater-agent">${icon('download')} updater-agent</a></div>`
-            : `<p>Der Gast braucht <code>curl</code> und Zugriff auf <code>${escape(origin)}</code>. Führe den Befehl auf dem Gast als root aus.</p>
+            ${['amd64', 'arm64', 'armhf'].map(arch => `<a href="/download/updater-agent-${arch}" download="updater-agent-${arch}">${icon('download')} ${arch}</a>`).join('')}</div>`
+            : `<p>Führe den Befehl als root auf dem Zielsystem aus. Das Skript wählt den Agenten für amd64, arm64 oder armhf und lädt ihn mit <code>curl</code> von <code>${escape(origin)}</code>.</p>
             ${loopback() ? notice('Die Zentrale ist über eine lokale Adresse geöffnet. Ohne Tunnel nutze „Lokale Dateien“.', 'info') : ''}`}
         <div class="command"><pre id="command" tabindex="0">${escape(command)}</pre>
             <button class="plain" data-action="copy">${icon('copy', 16)} Befehl kopieren</button></div>
@@ -90,13 +89,17 @@ export function enrollment() {
         </form>`);
 }
 
-export function confirmUpdate(t) {
+export function confirmUpdate(t, apt) {
     const {plan} = t.report.state;
-    const items = plan.packages.updates;
+    const {updates: items, removals} = plan.packages;
+    const cleanup = [apt.autoremove && 'verwaiste Abhängigkeiten entfernen', apt.autoclean && 'veraltete Downloads löschen'].filter(Boolean);
     return frame('Update freigeben', `<form id="upgrade" data-id="${t.id}" data-plan="${plan.id}">
         <p><b>${name(t)}</b> · <code>${address(t)}</code><br>Geprüft: ${stamp(plan.checked)}</p>
-        <div class="review" tabindex="0">${packageList(items)}</div>
-        ${footer(`${packages(items.length)} installieren`)}
+        <div class="review" tabindex="0" role="region" aria-label="Geplante Paketänderungen">
+            ${removalList(removals, 'Für das Update entfernen')}${items.length ? packageList(items) : ''}
+        </div>
+        ${cleanup.length ? `<p>Danach systemweit ${cleanup.join(' und ')}, auch bei einem Fehler.</p>` : ''}
+        ${footer(removals?.length ? 'Update starten' : `${packages(items.length)} installieren`)}
     </form>`);
 }
 

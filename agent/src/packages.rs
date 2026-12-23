@@ -1,27 +1,21 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
-use std::fs;
+mod platform;
+mod removals;
+
+use std::collections::{BTreeSet, HashMap};
 use std::io::BufRead;
-use std::process::Stdio;
+use std::process::{Output, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
-use tokio::process::Command;
-use updater_link::{Package, Packages, Plan, Selection, now, package_name};
+use tokio::process::{Child, Command};
+use updater_link::{AptMethod, Package, Packages, Plan, Selection, now, package_name};
 use uuid::Uuid;
 
-const UPGRADE: &[&str] = &["--with-new-pkgs", "--no-remove", "upgrade"];
+pub use platform::Platform;
+
 const INVALID: &str = "APT-Paketplan nicht eindeutig. Bitte lokal prüfen.";
 const MAX_PLAN: usize = 192 * 1024;
 const MAX_MATCHES: usize = 50;
-
-pub fn release_info(key: &str) -> Result<String> {
-    let file = fs::read_to_string("/etc/os-release")?;
-    file.lines()
-        .filter_map(|line| line.split_once('='))
-        .find(|(name, _)| *name == key)
-        .map(|(_, value)| value.trim_matches(['"', '\'']).to_owned())
-        .context("Debian-Version nicht erkennbar.")
-}
 
 fn command(program: &str) -> Command {
     let mut command = Command::new(program);
@@ -41,6 +35,10 @@ async fn run(command: &mut Command, failure: &str) -> Result<String> {
         .output()
         .await
         .context("Paketwerkzeug konnte nicht gestartet werden.")?;
+    check_output(output, failure)
+}
+
+fn check_output(output: Output, failure: &str) -> Result<String> {
     if !output.status.success() {
         // APT's raw output can contain private repository URLs and credentials.
         let err = String::from_utf8_lossy(&output.stderr);
@@ -67,16 +65,8 @@ async fn audit() -> Result<()> {
     Ok(())
 }
 
-pub async fn refresh() -> Result<()> {
-    ensure!(
-        release_info("ID")? == "debian",
-        "Nur Debian-Gäste werden unterstützt."
-    );
-    let codename = release_info("VERSION_CODENAME")?;
-    ensure!(
-        matches!(codename.as_str(), "bookworm" | "trixie"),
-        "Debian 12 oder 13 erforderlich."
-    );
+pub async fn refresh() -> Result<Platform> {
+    let platform = Platform::detect().await?;
     audit().await?;
     run(
         command("apt-get")
@@ -98,48 +88,13 @@ pub async fn refresh() -> Result<()> {
         command("apt-get").args([
             "indextargets",
             "--format",
-            "$(IDENTIFIER)|$(RELEASE)|$(CODENAME)|$(SITE)|$(ORIGIN)|$(SUITE)",
+            "$(IDENTIFIER)|$(RELEASE)|$(CODENAME)|$(SITE)|$(ORIGIN)|$(SUITE)|$(COMPONENT)",
         ]),
         "Paketquellen nicht lesbar.",
     )
     .await?;
-    check_sources(&indexes, &codename)
-}
-
-// Inspect APT's effective indexes, including deb822 and legacy sources. Never
-// follow a moving release name or install from another Debian release.
-fn check_sources(indexes: &str, codename: &str) -> Result<()> {
-    let mut found = false;
-    for line in indexes.lines().filter_map(|l| l.strip_prefix("Packages|")) {
-        // RELEASE is the configured source, not SUITE (e.g. "oldstable").
-        let mut fields = line.splitn(3, '|');
-        let release = fields.next().context(INVALID)?;
-        let name = fields.next().context(INVALID)?;
-        // Docker CE publishes Suite but no Codename. Keep the exception
-        // specific to Docker's Debian archive and this guest's fixed release.
-        if release == codename
-            && name == "$(CODENAME)"
-            && fields.next().is_some_and(|source| {
-                source.strip_prefix("https://download.docker.com/linux/debian|Docker|")
-                    == Some(codename)
-            })
-        {
-            continue;
-        }
-        let allowed = |s: &str| {
-            matches!(
-                s.strip_prefix(codename),
-                Some("" | "-updates" | "-security" | "-backports")
-            )
-        };
-        ensure!(
-            allowed(release) && allowed(name),
-            "Fremde oder wechselnde Paketquelle. Nur Quellen für {codename} mit festem Codenamen verwenden."
-        );
-        found = true;
-    }
-    ensure!(found, "Keine aktiven Debian-Paketquellen gefunden.");
-    Ok(())
+    platform.check_sources(&indexes)?;
+    Ok(platform)
 }
 
 pub async fn installed() -> Result<Vec<String>> {
@@ -180,15 +135,34 @@ pub async fn search(prefix: &str) -> Result<Vec<String>> {
 }
 
 pub enum Operation {
-    Full,
+    Upgrade,
+    FullUpgrade,
     Selected(Vec<String>),
     Add(String),
+    Autoremove,
 }
 
 impl Operation {
-    fn arguments<'a>(&self, apt: &'a mut Command) -> &'a mut Command {
+    fn method(&self) -> AptMethod {
         match self {
-            Self::Full => apt.args(UPGRADE),
+            Self::Upgrade => AptMethod::Upgrade,
+            Self::FullUpgrade => AptMethod::FullUpgrade,
+            Self::Selected(_) => AptMethod::Selected,
+            Self::Add(_) => AptMethod::Install,
+            Self::Autoremove => AptMethod::Autoremove,
+        }
+    }
+
+    fn arguments<'a>(&self, apt: &'a mut Command) -> &'a mut Command {
+        // Do not let a local apt.conf fold the optional cleanup into the update.
+        apt.arg("--no-purge");
+        if !matches!(self, Self::Autoremove) {
+            apt.args(["-o", "APT::Get::AutomaticRemove=false"]);
+        }
+        match self {
+            Self::Upgrade => apt.args(["--with-new-pkgs", "--no-remove", "upgrade"]),
+            Self::FullUpgrade => apt.arg("dist-upgrade"),
+            Self::Autoremove => apt.arg("autoremove"),
             // Explicit install requests can turn auto dependencies into
             // manual ones. Mark-Auto preserves existing flags on upgrades.
             Self::Selected(names) => apt
@@ -199,6 +173,15 @@ impl Operation {
     }
 
     pub async fn simulate(&self) -> Result<Plan> {
+        if matches!(self, Self::Autoremove) {
+            // A failed update must not turn cleanup into an implicit repair.
+            audit().await?;
+            run(
+                command("apt-get").arg("check"),
+                "Defekte Abhängigkeiten. apt-get check lokal prüfen.",
+            )
+            .await?;
+        }
         if let Self::Add(name) = self {
             // apt-get can interpret a missing name as a pattern or a modifier.
             ensure!(
@@ -212,7 +195,10 @@ impl Operation {
             "APT-Simulation fehlgeschlagen. Paket und Abhängigkeiten prüfen.",
         )
         .await?;
-        let packages = parse(&simulation, &holds, matches!(self, Self::Full))?;
+        let mut packages = parse(&simulation, &holds, self.method())?;
+        if !packages.removals.is_empty() {
+            removals::validate(&mut packages).await?;
+        }
         ensure!(
             serde_json::to_vec(&packages)?.len() <= MAX_PLAN,
             "Paketplan zu groß. Gast lokal prüfen."
@@ -286,8 +272,9 @@ fn validate_selection(wanted: &[&Package], actual: &[Package], scope: &Selection
     Ok(())
 }
 
-fn parse(text: &str, holds: &str, full: bool) -> Result<Packages> {
+fn parse(text: &str, holds: &str, method: AptMethod) -> Result<Packages> {
     let mut updates = Vec::new();
+    let mut removals = Vec::new();
     let held: BTreeSet<_> = holds.split_whitespace().map(str::to_owned).collect();
     let mut kept = BTreeSet::new();
     let mut reading_kept = false;
@@ -299,22 +286,33 @@ fn parse(text: &str, holds: &str, full: bool) -> Result<Packages> {
         }
         reading_kept = line.ends_with("kept back:") || line.ends_with("deferred due to phasing:");
         ensure!(
-            !line.starts_with("Remv ") && !line.starts_with("Purg "),
-            "Paketentfernung blockiert."
+            !line.starts_with("Purg "),
+            "Löschen von Konfigurationen blockiert."
         );
+        if let Some(remove) = line.strip_prefix("Remv ") {
+            ensure!(
+                matches!(method, AptMethod::FullUpgrade | AptMethod::Autoremove),
+                "Paketentfernung blockiert."
+            );
+            removals.push(removals::parse(remove)?);
+        }
         if let Some((up, rest)) = line.split_once(" upgraded, ") {
             let (new, rest) = rest.split_once(" newly installed, ").context(INVALID)?;
-            let skipped = rest
-                .strip_prefix("0 to remove and ")
-                .and_then(|s| s.strip_suffix(" not upgraded."))
-                .context(INVALID)?;
+            let (removed, rest) = rest.split_once(" to remove and ").context(INVALID)?;
+            let skipped = rest.strip_suffix(" not upgraded.").context(INVALID)?;
+            ensure!(summary.is_none(), INVALID);
             summary = Some((
                 up.parse::<usize>()?,
                 new.parse::<usize>()?,
+                removed.parse::<usize>()?,
                 skipped.parse::<usize>()?,
             ));
         }
         if let Some(install) = line.strip_prefix("Inst ") {
+            ensure!(
+                method != AptMethod::Autoremove,
+                "Bereinigung würde Pakete installieren."
+            );
             let (before, after) = install.split_once(" (").context(INVALID)?;
             let (name, from) = match before.split_once(" [") {
                 Some((name, version)) => (
@@ -345,54 +343,93 @@ fn parse(text: &str, holds: &str, full: bool) -> Result<Packages> {
                 arch: arch.to_owned(),
                 from,
                 to: to.to_owned(),
-                security: after.contains("Debian-Security") || after.contains("-security/"),
+                security: after.contains("Debian-Security")
+                    || after
+                        .split_whitespace()
+                        .any(|s| s.trim_end_matches(',').ends_with("-security")),
             });
         }
     }
     let upgraded = updates.iter().filter(|p| p.from.is_some()).count();
-    // `install` counts all other pending upgrades without listing them.
+    // `install` and `autoremove` count other pending upgrades without listing them.
+    let system = matches!(method, AptMethod::Upgrade | AptMethod::FullUpgrade);
     ensure!(
-        summary.is_some_and(|(up, new, skipped)| {
-            up == upgraded && new == updates.len() - upgraded && (!full || skipped == kept.len())
+        summary.is_some_and(|(up, new, removed, skipped)| {
+            up == upgraded
+                && new == updates.len() - upgraded
+                && removed == removals.len()
+                && (!system || skipped == kept.len())
         }),
         INVALID
     );
     updates.sort_by(|a, b| (&a.name, &a.arch).cmp(&(&b.name, &b.arch)));
     Ok(Packages {
         updates,
+        method,
+        removals,
         kept: kept.difference(&held).cloned().collect(),
         held: held.into_iter().collect(),
     })
 }
 
-pub async fn install(operation: &Operation) -> Result<()> {
+pub async fn autoclean() -> Result<()> {
     run(
-        operation
-            .arguments(command("apt-get").args([
-                "--assume-yes",
-                "-o",
-                "APT::Get::allow-Downgrades=false",
-                "-o",
-                "APT::Get::allow-Change-Held-Packages=false",
-                "-o",
-                "APT::Get::AllowUnauthenticated=false",
-                "-o",
-                "DPkg::Options::=--force-confold",
-                "-o",
-                "DPkg::Pre-Install-Pkgs::=/usr/local/sbin/updater-agent guard",
-                "-o",
-                "DPkg::Tools::options::/usr/local/sbin/updater-agent::Version=3",
-            ]))
-            .stdout(Stdio::null()),
-        "Installation gestoppt. Paketplan und /var/log/apt/term.log auf dem Gast prüfen.",
+        command("apt-get").arg("autoclean").stdout(Stdio::null()),
+        "Veraltete APT-Downloads konnten nicht entfernt werden.",
     )
     .await?;
     Ok(())
 }
 
+pub struct Transaction(Child);
+
+impl Transaction {
+    pub fn start(operation: &Operation) -> Result<Self> {
+        Self::spawn(operation.arguments(command("apt-get").args([
+            "--assume-yes",
+            "-o",
+            "APT::Get::allow-Downgrades=false",
+            "-o",
+            "APT::Get::allow-Change-Held-Packages=false",
+            "-o",
+            "APT::Get::allow-Remove-Essential=false",
+            "-o",
+            "APT::Get::AllowUnauthenticated=false",
+            "-o",
+            "DPkg::Options::=--force-confold",
+            "-o",
+            "DPkg::Pre-Install-Pkgs::=/usr/local/sbin/updater-agent guard",
+            "-o",
+            "DPkg::Tools::options::/usr/local/sbin/updater-agent::Version=3",
+        ])))
+    }
+
+    fn spawn(command: &mut Command) -> Result<Self> {
+        let process = command
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("APT konnte nicht gestartet werden.")?;
+        Ok(Self(process))
+    }
+
+    pub async fn finish(self) -> Result<()> {
+        let output = self
+            .0
+            .wait_with_output()
+            .await
+            .context("APT-Ergebnis fehlt.")?;
+        check_output(
+            output,
+            "Installation gestoppt. Paketplan und /var/log/apt/term.log auf dem Gast prüfen.",
+        )?;
+        Ok(())
+    }
+}
+
 /// Check the actual transaction under APT's lock, not just its simulation.
 /// See apt.conf(5), DPkg::Pre-Install-Pkgs, protocol version 3.
-pub fn guard(input: impl BufRead, approved: &[Package]) -> Result<()> {
+pub fn guard(input: impl BufRead, approved: &Packages) -> Result<()> {
     let mut lines = input.lines();
     ensure!(
         lines.next().transpose()?.as_deref() == Some("VERSION 3"),
@@ -404,6 +441,7 @@ pub fn guard(input: impl BufRead, approved: &[Package]) -> Result<()> {
         }
     }
     let mut remaining: HashMap<_, _> = approved
+        .updates
         .iter()
         .map(|p| {
             let name = p.name.split(':').next().unwrap_or(&p.name);
@@ -413,16 +451,33 @@ pub fn guard(input: impl BufRead, approved: &[Package]) -> Result<()> {
             )
         })
         .collect();
+    let mut removals: HashMap<_, _> = approved
+        .removals
+        .iter()
+        .map(|p| (format!("{}:{}", p.name, p.arch), p.version.as_str()))
+        .collect();
     ensure!(
-        !remaining.is_empty() && remaining.len() == approved.len(),
+        approved.pending()
+            && remaining.len() == approved.updates.len()
+            && removals.len() == approved.removals.len(),
         INVALID
     );
     for line in lines {
         let line = line?;
         let fields: Vec<_> = line.split_whitespace().collect();
-        let [name, old, _, _, direction, new, arch, _, action] = fields.as_slice() else {
+        let [name, old, old_arch, _, direction, new, arch, _, action] = fields.as_slice() else {
             bail!(INVALID);
         };
+        if *action == "**REMOVE**" {
+            ensure!(
+                *direction == ">"
+                    && *new == "-"
+                    && *arch == "-"
+                    && removals.remove(&format!("{name}:{old_arch}")) == Some(*old),
+                INVALID
+            );
+            continue;
+        }
         if *action == "**CONFIGURE**" {
             continue;
         }
@@ -433,11 +488,11 @@ pub fn guard(input: impl BufRead, approved: &[Package]) -> Result<()> {
             INVALID
         );
     }
-    ensure!(remaining.is_empty(), INVALID);
+    ensure!(remaining.is_empty() && removals.is_empty(), INVALID);
     Ok(())
 }
 
-pub async fn verify(expected: &[Package]) -> Result<()> {
+pub async fn verify(expected: &Packages) -> Result<()> {
     audit().await?;
     let output = run(
         command("dpkg-query").args([
@@ -447,13 +502,22 @@ pub async fn verify(expected: &[Package]) -> Result<()> {
         "Installation nicht verifizierbar. Gast lokal prüfen.",
     )
     .await?;
-    let installed: HashSet<_> = output.lines().collect();
-    for p in expected {
+    let installed: HashMap<_, _> = output
+        .lines()
+        .filter_map(|line| line.strip_suffix(" installed")?.split_once(' '))
+        .collect();
+    for p in &expected.updates {
         let name = p.name.split(':').next().unwrap_or(&p.name);
-        let entry = format!("{name}:{} {} installed", p.arch, p.to);
         ensure!(
-            installed.contains(entry.as_str()),
+            installed.get(identifier(p).as_str()) == Some(&p.to.as_str()),
             "Zielversion von {name} nicht bestätigt. Bitte lokal prüfen."
+        );
+    }
+    for p in &expected.removals {
+        ensure!(
+            !installed.contains_key(format!("{}:{}", p.name, p.arch).as_str()),
+            "Entfernung von {} nicht bestätigt. Bitte lokal prüfen.",
+            p.name
         );
     }
     Ok(())
@@ -474,9 +538,16 @@ dep - - none < 1.2 all foreign /cache/dep_1.2_all.deb\n\
 libx 1:1.0 amd64 same < 1:1.1 amd64 same /cache/libx.deb\n\
 dep - - none < 1.2 all foreign **CONFIGURE**\n";
 
+    #[tokio::test]
+    async fn only_a_started_process_counts_as_an_update_attempt() {
+        assert!(Transaction::spawn(&mut command("/dev/null/apt-get")).is_err());
+        let started = Transaction::spawn(&mut command("false")).unwrap();
+        assert!(started.finish().await.is_err());
+    }
+
     #[test]
     fn simulation_splits_new_dependencies_holds_and_kept_back() {
-        let plan = parse(SIMULATION, "held\n", true).unwrap();
+        let plan = parse(SIMULATION, "held\n", AptMethod::Upgrade).unwrap();
         assert_eq!(plan.held, ["held"]);
         assert_eq!(plan.kept, ["app"]);
         assert!(plan.updates[0].from.is_none());
@@ -491,15 +562,22 @@ dep - - none < 1.2 all foreign **CONFIGURE**\n";
             "Remv dep",
             "1 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.",
         ] {
-            assert!(parse(invalid, "", true).is_err());
+            assert!(parse(invalid, "", AptMethod::Upgrade).is_err());
         }
-        assert!(parse(SIMULATION, "dep", true).is_err());
-        assert!(parse(&format!("{SIMULATION}\nRemv foo"), "held", true).is_err());
+        assert!(parse(SIMULATION, "dep", AptMethod::Upgrade).is_err());
+        assert!(
+            parse(
+                &format!("{SIMULATION}\nRemv foo"),
+                "held",
+                AptMethod::Upgrade
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn guard_refuses_changed_versions_downgrades_removals_and_extra_packages() {
-        let approved = parse(SIMULATION, "held", true).unwrap().updates;
+        let approved = parse(SIMULATION, "held", AptMethod::Upgrade).unwrap();
         guard(TRANSACTION.as_bytes(), &approved).unwrap();
         for change in [
             TRANSACTION.replace("1:1.1", "1:1.2"),
@@ -516,10 +594,10 @@ dep - - none < 1.2 all foreign **CONFIGURE**\n";
     #[test]
     fn partial_upgrade_allows_new_dependencies_but_not_other_upgrades_or_exclusions() {
         let simulation = SIMULATION.replace("  app held", "");
-        assert!(parse(&simulation, "", true).is_err());
-        assert!(parse(&simulation, "libx", false).is_err());
-        assert!(parse(&simulation, "libx:amd64", false).is_err());
-        let list = parse(&simulation, "", false).unwrap().updates;
+        assert!(parse(&simulation, "", AptMethod::Upgrade).is_err());
+        assert!(parse(&simulation, "libx", AptMethod::Selected).is_err());
+        assert!(parse(&simulation, "libx:amd64", AptMethod::Selected).is_err());
+        let list = parse(&simulation, "", AptMethod::Selected).unwrap().updates;
         let wanted = [&list[1]];
         let only = Selection::Only(["libx".into()].into());
         validate_selection(&wanted, &list, &only).unwrap();
@@ -535,34 +613,45 @@ dep - - none < 1.2 all foreign **CONFIGURE**\n";
     }
 
     #[test]
-    fn moving_and_mixed_releases_are_rejected() {
-        let base = "Packages|bookworm|bookworm\nPackages|bookworm-security|bookworm-security\nPackages|bookworm-updates|bookworm-updates";
-        check_sources(base, "bookworm").unwrap();
-        check_sources(&base.replace("bookworm", "trixie"), "trixie").unwrap();
-        for extra in [
-            "stable|bookworm",
-            "bookworm|trixie",
-            "testing|testing",
-            "bookworm|",
-        ] {
-            assert!(check_sources(&format!("{base}\nPackages|{extra}"), "bookworm").is_err());
-        }
-        assert!(check_sources("", "bookworm").is_err());
+    fn ubuntu_phasing_and_security_pockets_are_recognized() {
+        let text = "The following upgrades have been deferred due to phasing:\n  slow\n\
+            1 upgraded, 0 newly installed, 0 to remove and 1 not upgraded.\n\
+            Inst dpkg [1.2] (1.3 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [amd64])";
+        let plan = parse(text, "", AptMethod::Upgrade).unwrap();
+        assert_eq!(plan.kept, ["slow"]);
+        assert!(plan.updates[0].security);
     }
 
     #[test]
-    fn docker_archive_requires_matching_site_release_suite_and_a_debian_source() {
-        let debian = "Packages|bookworm|bookworm|https://deb.debian.org/debian|Debian|oldstable";
-        let docker = "Packages|bookworm|$(CODENAME)|https://download.docker.com/linux/debian|Docker|bookworm";
-        check_sources(&format!("{debian}\n{docker}"), "bookworm").unwrap();
-        assert!(check_sources(docker, "bookworm").is_err());
-        for invalid in [
-            docker.replace("download.docker.com", "example.org"),
-            docker.replacen("bookworm", "stable", 1),
-            docker.replace("Docker|bookworm", "Docker|trixie"),
-            docker.replace("Docker", "Other"),
-        ] {
-            assert!(check_sources(&format!("{debian}\n{invalid}"), "bookworm").is_err());
+    fn removal_must_match_simulation_method_count_architecture_version_and_hook() {
+        let input = "0 upgraded, 0 newly installed, 1 to remove and 0 not upgraded.\nRemv hello:amd64 [2.10-5]";
+        for method in [AptMethod::Upgrade, AptMethod::Selected, AptMethod::Install] {
+            assert!(parse(input, "", method).is_err());
+        }
+        assert!(parse(SIMULATION, "", AptMethod::Autoremove).is_err());
+        assert!(parse(&input.replace("Remv", "Purg"), "", AptMethod::FullUpgrade).is_err());
+        assert!(
+            parse(
+                &input.replace("1 to remove", "2 to remove"),
+                "",
+                AptMethod::FullUpgrade
+            )
+            .is_err()
+        );
+        let transaction = "VERSION 3\n\nhello 2.10-5 amd64 none > - - none **REMOVE**\n";
+        for method in [AptMethod::FullUpgrade, AptMethod::Autoremove] {
+            let plan = parse(input, "", method).unwrap();
+            guard(transaction.as_bytes(), &plan).unwrap();
+            for invalid in [
+                transaction.replace("2.10-5", "2.10-6"),
+                transaction.replace("amd64", "arm64"),
+                transaction.replace("hello", "other"),
+                transaction.replace(" > ", " < "),
+                "VERSION 3\n\n".into(),
+                format!("{transaction}hello 2.10-5 amd64 none > - - none **REMOVE**\n"),
+            ] {
+                assert!(guard(invalid.as_bytes(), &plan).is_err());
+            }
         }
     }
 }

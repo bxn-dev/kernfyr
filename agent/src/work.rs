@@ -1,9 +1,10 @@
 use anyhow::{Context, Result, bail};
 use updater_link::{
-    Action, ImageChange, InstallPlan, Maintenance, Mode, Package, Plan, Selection, Stack,
+    Action, AptChanges, AptPolicy, ImageChange, InstallPlan, Maintenance, Mode, Packages, Plan,
+    Selection, Stack,
 };
 
-use crate::packages::Operation;
+use crate::packages::{Operation, Transaction};
 use crate::{Worker, compose, inventory, packages};
 
 impl Worker {
@@ -11,7 +12,7 @@ impl Worker {
         &mut self,
         action: Action,
         stack: Option<Stack>,
-        changes: &mut Vec<Package>,
+        changes: &mut AptChanges,
         images: &mut Vec<ImageChange>,
     ) -> Result<String> {
         match action {
@@ -54,22 +55,31 @@ impl Worker {
         }
     }
 
-    async fn refresh(&mut self) -> Result<Plan> {
+    async fn refresh(&mut self) -> Result<(Operation, Plan)> {
         self.step("Paketquellen aktualisieren")?;
-        packages::refresh().await?;
+        let platform = packages::refresh().await?;
+        let op = platform.upgrade();
+        self.report.os = platform.name;
         self.step("Updates und Abhängigkeiten prüfen")?;
         self.report.inventory = Some(inventory::read().await);
-        Operation::Full.simulate().await
+        let plan = op.simulate().await?;
+        Ok((op, plan))
     }
 
-    async fn packages(&mut self, action: Action, changes: &mut Vec<Package>) -> Result<String> {
+    async fn packages(&mut self, action: Action, changes: &mut AptChanges) -> Result<String> {
         let approved = self.report.state.plan.take();
         let install = self.report.state.install.take();
-        let current = self.refresh().await?;
+        let (system, current) = self.refresh().await?;
         match action {
             Action::Scan => {
                 let n = current.packages.updates.len();
+                let removed = current.packages.removals.len();
                 self.report.state.plan = Some(current);
+                if removed > 0 {
+                    return Ok(format!(
+                        "APT · {n} zu installieren, {removed} zu entfernen."
+                    ));
+                }
                 Ok(match n {
                     0 => "Keine Pakete zur Installation bereit.".to_owned(),
                     1 => "1 Paket zur Installation bereit.".to_owned(),
@@ -95,9 +105,9 @@ impl Worker {
                     });
                     bail!("Paketstand geändert. Neue Installation prüfen.");
                 }
-                self.install(op, install.plan, changes).await
+                self.apply(&op, install.plan, None, changes).await
             }
-            Action::Upgrade { .. } => {
+            Action::Upgrade { apt, .. } => {
                 let approved = approved.context("Kein Paketstand freigegeben.")?;
                 if approved.packages != current.packages {
                     self.report.state.plan = Some(current);
@@ -105,61 +115,123 @@ impl Worker {
                         "Paketstand geändert. Nichts installiert. Neue Liste prüfen und erneut freigeben."
                     );
                 }
-                self.install(Operation::Full, approved, changes).await
+                self.apply(&system, approved, Some(apt), changes).await
             }
             _ => unreachable!(),
         }
     }
 
-    async fn install(
-        &mut self,
-        op: Operation,
-        plan: Plan,
-        changes: &mut Vec<Package>,
-    ) -> Result<String> {
+    fn start(&mut self, op: &Operation, plan: Plan, step: &str) -> Result<Transaction> {
         // The pre-install hook reads the exact approval from state.json.
         // Never expose a partial upgrade plan as a manual full upgrade.
         self.report.state.plan = Some(plan);
-        self.step("Pakete installieren")?;
-        let result = packages::install(&op).await;
-        let updates = self
+        let started = self.step(step).and_then(|()| Transaction::start(op));
+        if started.is_err() {
+            self.report.state.plan = None;
+        }
+        started
+    }
+
+    async fn finish(&mut self, transaction: Transaction) -> Result<Packages> {
+        let result = transaction.finish().await;
+        let packages = self
             .report
             .state
             .plan
             .take()
             .context("Paketplan fehlt.")?
-            .packages
-            .updates;
+            .packages;
         result?;
-        self.step("Installation kontrollieren")?;
-        packages::verify(&updates).await?;
-        *changes = updates;
+        self.step("Paketstand kontrollieren")?;
+        packages::verify(&packages).await?;
+        Ok(packages)
+    }
+
+    async fn apply(
+        &mut self,
+        op: &Operation,
+        plan: Plan,
+        hooks: Option<AptPolicy>,
+        changes: &mut AptChanges,
+    ) -> Result<String> {
+        if !plan.packages.removals.is_empty() && !hooks.is_some_and(|apt| apt.allow_removals) {
+            self.report.state.plan = Some(plan);
+            bail!(
+                "Für dieses Update sind Paketentfernungen nötig. Sie sind in den Einstellungen deaktiviert."
+            );
+        }
+        let transaction = self.start(op, plan, "Pakete installieren")?;
+        let mut result = self.finish(transaction).await.map(|installed| {
+            changes.updates = installed.updates;
+            changes.removals = installed.removals;
+            let n = changes.updates.len();
+            match changes.removals.len() {
+                0 if n == 1 => "1 Paket installiert und geprüft.".to_owned(),
+                0 => format!("{n} Pakete installiert und geprüft."),
+                removed => format!("APT · {n} installiert, {removed} entfernt und geprüft."),
+            }
+        });
+        // After an attempted update, always run both enabled hooks independently.
+        // Neither the second hook nor inventory refresh may mask the first error.
+        if let Some(apt) = hooks {
+            if apt.autoremove {
+                result = append(result, self.autoremove(changes).await, "Autoremove");
+            }
+            if apt.autoclean {
+                result = append(result, self.autoclean().await, "Autoclean");
+            }
+        }
         self.report.inventory = Some(inventory::read().await);
-        self.report.state.plan = Some(Operation::Full.simulate().await?);
-        Ok(match changes.len() {
-            1 => "1 Paket installiert und geprüft.".to_owned(),
-            n => format!("{n} Pakete installiert und geprüft."),
-        })
+        if result.is_ok() {
+            let refreshed = self.rescan().await;
+            if let Err(error) = refreshed {
+                result = append(result, Err(error), "Erneute Prüfung");
+            }
+        }
+        result
+    }
+
+    async fn rescan(&mut self) -> Result<()> {
+        let platform = packages::Platform::detect().await?;
+        self.report.state.plan = Some(platform.upgrade().simulate().await?);
+        self.report.os = platform.name;
+        Ok(())
+    }
+
+    async fn autoremove(&mut self, changes: &mut AptChanges) -> Result<String> {
+        self.step("Verwaiste Abhängigkeiten prüfen")?;
+        let plan = Operation::Autoremove.simulate().await?;
+        if !plan.packages.pending() {
+            return Ok("keine verwaisten Pakete.".into());
+        }
+        let transaction = self.start(
+            &Operation::Autoremove,
+            plan,
+            "Verwaiste Abhängigkeiten entfernen",
+        )?;
+        changes.orphans = self.finish(transaction).await?.removals;
+        Ok(format!("{} entfernt.", changes.orphans.len()))
+    }
+
+    async fn autoclean(&mut self) -> Result<String> {
+        self.step("Veraltete APT-Downloads löschen")?;
+        packages::autoclean().await?;
+        Ok("Cache bereinigt.".into())
     }
 
     async fn maintain(
         &mut self,
         rule: &Maintenance,
-        changes: &mut Vec<Package>,
+        changes: &mut AptChanges,
         images: &mut Vec<ImageChange>,
     ) -> Result<String> {
         let mut details = Vec::new();
         if let Some(scope) = &rule.packages {
             self.report.state.install = None;
             self.report.state.plan = None;
-            let full = self.refresh().await?;
-            let count = full
-                .packages
-                .updates
-                .iter()
-                .filter(|p| p.from.is_some() && scope.package(&p.name))
-                .count();
-            let selected = if matches!(scope, Selection::All) || count == 0 {
+            let (system, full) = self.refresh().await?;
+            let all = matches!(scope, Selection::All);
+            let selected = if all {
                 None
             } else {
                 // Check and apply must agree on whether the requested subset
@@ -172,21 +244,37 @@ impl Worker {
                     }
                 }
             };
-            if rule.mode == Mode::Check || count == 0 {
-                self.report.state.plan = Some(full);
-                details.push(format!("Debian · {count} ausstehend."));
+            let pending = if all {
+                full.packages.pending()
             } else {
-                let (op, plan) = if matches!(scope, Selection::All) {
-                    (Operation::Full, full)
+                selected.is_some()
+            };
+            if rule.mode == Mode::Check || !pending {
+                let count = selected.as_ref().map_or_else(
+                    || if all { full.packages.updates.len() } else { 0 },
+                    |(_, plan)| plan.packages.updates.len(),
+                );
+                let removed = if all { full.packages.removals.len() } else { 0 };
+                self.report.state.plan = Some(full);
+                details.push(if removed > 0 {
+                    format!("APT · {count} zu installieren, {removed} zu entfernen.")
                 } else {
-                    selected.context("Keine passenden Updates.")?
-                };
-                details.push(self.install(op, plan, changes).await?);
+                    format!("APT · {count} ausstehend.")
+                });
+            } else {
+                let (op, plan) = selected.unwrap_or((system, full));
+                details.push(self.apply(&op, plan, Some(rule.apt), changes).await?);
             }
         }
         if let Some(scope) = &rule.docker {
             if compose::installed() {
-                details.push(self.maintain_docker(scope, rule, images).await?);
+                match self.maintain_docker(scope, rule, images).await {
+                    Ok(summary) => details.push(summary),
+                    Err(error) => {
+                        details.push(error.to_string());
+                        bail!("{}", details.join(" "));
+                    }
+                }
             } else {
                 self.report.state.compose = None;
                 details.push("Docker nicht installiert.".into());
@@ -283,5 +371,42 @@ impl Worker {
         };
         self.report.state.compose = Some(current);
         Ok(detail)
+    }
+}
+
+fn append(result: Result<String>, next: Result<String>, step: &str) -> Result<String> {
+    let failed = result.is_err() || next.is_err();
+    let message = |r: Result<String>| r.unwrap_or_else(|error| error.to_string());
+    let summary = format!("{} {step}: {}", message(result), message(next));
+    if failed {
+        bail!(summary);
+    }
+    Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn post_update_errors_cannot_hide_or_overwrite_each_other() {
+        let result = append(
+            Err(anyhow::anyhow!("Update fehlgeschlagen.")),
+            Err(anyhow::anyhow!("dpkg belegt.")),
+            "Autoremove",
+        );
+        let result = append(result, Ok("Cache bereinigt.".into()), "Autoclean");
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "Update fehlgeschlagen. Autoremove: dpkg belegt. Autoclean: Cache bereinigt."
+        );
+        assert!(
+            append(
+                Ok("Update ok.".into()),
+                Err(anyhow::anyhow!("Fehler.")),
+                "Autoclean"
+            )
+            .is_err()
+        );
     }
 }

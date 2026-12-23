@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 pub use transport::{Channel, Identity, Pin, checksum};
 use uuid::Uuid;
-pub use work::{Maintenance, Mode, Selection, Stack, package_name, service_name};
+pub use work::{AptPolicy, Maintenance, Mode, Selection, Stack, package_name, service_name};
 
 pub fn now() -> i64 {
     SystemTime::now()
@@ -45,6 +45,8 @@ pub enum Action {
     Scan,
     Upgrade {
         plan: Uuid,
+        #[serde(default = "AptPolicy::legacy")]
+        apt: AptPolicy,
     },
     ComposeScan,
     ComposeUpdate {
@@ -100,9 +102,27 @@ pub struct Outcome {
     pub finished: i64,
     pub result: ResultCode,
     pub detail: String,
-    pub changes: Vec<Package>,
+    #[serde(flatten)]
+    pub packages: AptChanges,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ImageChange>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct AptChanges {
+    #[serde(rename = "changes")]
+    pub updates: Vec<Package>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removals: Vec<Removal>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub orphans: Vec<Removal>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Removal {
+    pub name: String,
+    pub arch: String,
+    pub version: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -117,8 +137,29 @@ pub struct Package {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Packages {
     pub updates: Vec<Package>,
+    #[serde(default)]
+    pub method: AptMethod,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removals: Vec<Removal>,
     pub held: Vec<String>,
     pub kept: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AptMethod {
+    #[default]
+    Upgrade,
+    FullUpgrade,
+    Selected,
+    Install,
+    Autoremove,
+}
+
+impl Packages {
+    pub fn pending(&self) -> bool {
+        !self.updates.is_empty() || !self.removals.is_empty()
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

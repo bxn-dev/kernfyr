@@ -1,4 +1,4 @@
-import { address, brand, busy, escape, icon, name, notice, packageList, packages, stamp, updates } from './ui.js';
+import { address, brand, busy, escape, icon, name, notice, packageList, packages, removalList, stamp, updates } from './ui.js';
 import { composeView, dockerUpdates, imageChanges } from './compose.js';
 import { planner } from './planner.js';
 
@@ -101,7 +101,7 @@ function targetList({targets, search}, active, tab) {
                 apt && `${apt} APT-Update${apt === 1 ? '' : 's'}`,
                 docker && `${docker} Docker-Dienst${docker === 1 ? '' : 'e'} mit Updates`,
             ].filter(Boolean).join(' · ');
-            const attention = t.report.reboot_required || !plan || plan.packages.held.length ||
+            const attention = t.report.reboot_required || !plan || plan.packages.removals?.length || plan.packages.held.length ||
                 plan.packages.kept.length || (last && last.result !== 'success') ||
                 compose?.projects.some(p => p.services.some(s => s.note));
             const text = `${t.label} ${t.report.hostname} ${t.host}`.toLocaleLowerCase();
@@ -135,19 +135,22 @@ function status(t) {
     return content;
 }
 
-function packageView(t, disabled) {
+function packageView(t, disabled, blocked) {
     const {plan, last, install} = t.report.state;
     if (!plan) return busy(t) || last?.result === 'error' ? '' : '<p class="empty">Keine aktuelle Paketprüfung. Wähle „Neu prüfen“.</p>';
-    const {updates: items, held, kept} = plan.packages;
+    const {updates: items, held, kept, method, removals} = plan.packages;
+    const strategy = method === 'full_upgrade' ? ' · full-upgrade' : '';
     const excluded = [
         ['Gehalten', held], ['Von APT zurückgestellt', kept],
     ].filter(([, entries]) => entries.length).map(([label, entries]) =>
         `<p class="excluded"><b>${label}:</b> ${entries.map(escape).join(', ')}</p>`).join('');
     return `${install ? `<div class="prepared"><span><code>${escape(install.package)}</code> · Installation vorbereitet</span>
         <button data-action="installation" ${disabled}>Ansehen ${icon('next', 16)}</button></div>` : ''}
-        <div class="checked"><strong>${packages(items.length)} aktualisierbar</strong><span>Geprüft: ${stamp(plan.checked)}</span></div>
+        <div class="checked"><strong>${packages(items.length)} aktualisierbar${strategy}</strong><span>Geprüft: ${stamp(plan.checked)}</span></div>
+        ${blocked ? notice('Update gestoppt: Paketentfernungen sind in den Einstellungen deaktiviert.') : ''}
+        ${removalList(removals, method === 'autoremove' ? 'Verwaiste Abhängigkeiten' : 'Für das Update entfernen')}
         ${excluded}
-        ${items.length ? packageList(items) : `<div class="empty">
+        ${items.length ? packageList(items) : removals?.length ? '' : `<div class="empty">
             ${excluded ? `<span class="clear caution">${icon('warning', 24)}</span>
                 <h3>Pakete ausgenommen</h3>
                 <p>${kept.length ? 'Prüfe die zurückgestellten Pakete auf dem Gast.' : 'Der Agent ändert keine gehaltenen Pakete.'}</p>` :
@@ -179,8 +182,10 @@ function connectionView(t) {
         <button class="plain danger" data-action="remove" ${busy(t) && t.online ? 'disabled' : ''}>${icon('trash')} System entfernen</button>`;
 }
 
-function targetDetail(t, {runs, serviceSearch}, view) {
+function targetDetail(t, {runs, serviceSearch, automation}, view) {
     const count = updates(t).length;
+    const removals = t.report.state.plan?.packages.removals?.length;
+    const blocked = removals && !automation.apt.allow_removals && !busy(t);
     const disabled = busy(t) || !t.online ? 'disabled' : '';
     const docker = dockerUpdates(t);
     const tabs = [['pakete', 'Pakete'], ['docker', 'Docker'], ['dienste', 'Dienste'], ['laeufe', 'Läufe'], ['agent', 'Agent']];
@@ -192,7 +197,7 @@ function targetDetail(t, {runs, serviceSearch}, view) {
             ${view === 'pakete' ? `<div class="actions">
                 <button data-action="scan" ${disabled}>${icon('scan')} Neu prüfen</button>
                 ${t.report.inventory ? `<button data-action="preview" ${disabled}>${icon('plus')} Paket installieren</button>` : ''}
-                ${count ? `<button class="primary" data-action="upgrade" ${disabled}>${icon('update')} Aktualisieren</button>` : ''}
+                ${count || removals ? `<button class="primary" data-action="upgrade" ${blocked ? 'disabled' : disabled}>${icon('update')} Aktualisieren</button>` : ''}
             </div>` : view === 'docker' && t.report.compose_supported ? `<div class="actions">
                 <button data-action="compose_scan" ${disabled}>${icon('scan')} Docker prüfen</button>
                 ${t.report.inventory ? `<button data-action="deploy" ${disabled}>${icon('plus')} Neuer Stack</button>` : ''}
@@ -204,7 +209,7 @@ function targetDetail(t, {runs, serviceSearch}, view) {
         <nav class="tabs" aria-label="Systemdetails">${tabs.map(([key, title]) =>
             `<a href="${path}/${key}" ${key === view ? 'aria-current="page"' : ''}>${title}${key === 'docker' && docker ? `<span class="count pending">${docker}<span class="sr"> mit Updates</span></span>` : ''}</a>`).join('')}</nav>
         ${view === 'docker' ? composeView(t, disabled) : view === 'agent' ? connectionView(t) : view === 'laeufe'
-            ? runList(runs.filter(r => r.target === t.id), [t]) : view === 'dienste' ? serviceView(t, disabled, serviceSearch) : packageView(t, disabled)}
+            ? runList(runs.filter(r => r.target === t.id), [t]) : view === 'dienste' ? serviceView(t, disabled, serviceSearch) : packageView(t, disabled, blocked)}
     </section>`;
 }
 
@@ -231,7 +236,9 @@ function runList(runs, targets, all = false) {
                 <b>${all && t ? `${name(t)} · ` : ''}${actionName(progress.job.action, images)}</b>
                 <span class="duration">${seconds ? `${seconds} s` : '&lt; 1 s'}</span>${stamp(finished)}${icon('chevron', 16)}
             </summary>
-            <div class="run-body"><p>${escape(detail)}</p>${changes.length ? packageList(changes) : ''}${imageChanges(images, progress.job.action.kind === 'maintenance')}</div>
+            <div class="run-body"><p>${escape(detail)}</p>
+                ${removalList(outcome.removals, 'Beim Update entfernt')}${removalList(outcome.orphans, 'Verwaiste Abhängigkeiten entfernt')}
+                ${changes.length ? packageList(changes) : ''}${imageChanges(images, progress.job.action.kind === 'maintenance')}</div>
         </details>`;
     }).join('')}</div>`;
 }
@@ -265,7 +272,7 @@ export function dashboard(data) {
         return `<section class="onboarding panel">
             <img src="/network.svg" alt="" width="520" height="370">
             <div><h1 tabindex="-1">Erstes System verbinden</h1>
-            <p>Installiere den Agenten auf einer Debian-VM oder in einem LXC. Er prüft die Pakete direkt nach dem Start. Du entscheidest, wann er Updates installiert.</p>
+            <p>Installiere den Agenten auf Debian, Ubuntu, Proxmox VE oder Raspberry Pi OS. Er prüft die Pakete direkt nach dem Start. Du entscheidest, wann er Updates installiert.</p>
             <button class="primary" data-action="add">${icon('plus')} System hinzufügen</button></div>
         </section>`;
     }

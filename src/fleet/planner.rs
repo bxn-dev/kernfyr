@@ -6,7 +6,9 @@ use laravel::prelude::*;
 use laravel::{db, task};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use updater_link::{Action, Job, Maintenance, Mode, Outcome, ResultCode, Selection, now};
+use updater_link::{
+    Action, AptPolicy, Job, Maintenance, Mode, Outcome, ResultCode, Selection, now,
+};
 use uuid::Uuid;
 
 use super::schedule::Schedule;
@@ -19,6 +21,8 @@ const RECONNECT_GRACE: i64 = 60;
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub(super) struct Automation {
     allow_major: bool,
+    #[serde(default)]
+    pub(super) apt: AptPolicy,
     groups: BTreeMap<Uuid, Group>,
     rules: BTreeMap<Uuid, Rule>,
 }
@@ -44,7 +48,7 @@ struct Spec {
 }
 
 impl Spec {
-    fn work(&self, rule: Uuid, allow_major: bool) -> Maintenance {
+    fn work(&self, rule: Uuid, allow_major: bool, apt: AptPolicy) -> Maintenance {
         Maintenance {
             rule,
             name: self.name.clone(),
@@ -52,6 +56,7 @@ impl Spec {
             packages: self.packages.clone(),
             docker: self.docker.clone(),
             allow_major: allow_major && self.docker.is_some() && self.mode == Mode::Apply,
+            apt,
         }
     }
 
@@ -309,7 +314,8 @@ impl Automation {
             let changes = batch.advance(targets, at, rule.spec.pilot, &mut reserved);
             changed |= changes.changed;
             for (target, job) in changes.jobs {
-                let action = Action::Maintenance(Box::new(rule.spec.work(id, self.allow_major)));
+                let action =
+                    Action::Maintenance(Box::new(rule.spec.work(id, self.allow_major, self.apt)));
                 dispatch.push((target, Job { id: job, action }));
             }
         }
@@ -319,7 +325,12 @@ impl Automation {
     fn change(&mut self, edit: Edit, targets: &Targets, at: i64) -> Result<Dispatch, &'static str> {
         let missing = "Eintrag nicht mehr vorhanden. Lade die Seite neu.";
         match edit {
-            Edit::Settings { allow_major } => self.allow_major = allow_major,
+            Edit::Settings { allow_major, apt } => {
+                self.allow_major = allow_major;
+                if let Some(apt) = apt {
+                    self.apt = apt;
+                }
+            }
             Edit::Group { id, group } => {
                 if id.is_some_and(|key| !self.groups.contains_key(&key)) {
                     return Err(missing);
@@ -363,8 +374,8 @@ impl Automation {
                     return Err("Pausiere den Job oder warte, bis er abgeschlossen ist.");
                 }
                 let id = id.unwrap_or_else(Uuid::new_v4);
-                if !spec.work(id, false).valid() {
-                    return Err("Prüfe den Namen und wähle Debian-Pakete oder Docker-Dienste aus.");
+                if !spec.work(id, false, self.apt).valid() {
+                    return Err("Prüfe den Namen und wähle APT-Pakete oder Docker-Dienste aus.");
                 }
                 let paused = spec.schedule.is_some() && old.is_some_and(|r| r.paused);
                 let mut next = spec.next(at)?;
@@ -410,13 +421,31 @@ impl Automation {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Edit {
-    Settings { allow_major: bool },
-    Group { id: Option<Uuid>, group: Group },
-    DeleteGroup { id: Uuid },
-    Rule { id: Option<Uuid>, spec: Spec },
-    Pause { id: Uuid, paused: bool },
-    DeleteRule { id: Uuid },
-    Run { id: Uuid },
+    Settings {
+        allow_major: bool,
+        apt: Option<AptPolicy>,
+    },
+    Group {
+        id: Option<Uuid>,
+        group: Group,
+    },
+    DeleteGroup {
+        id: Uuid,
+    },
+    Rule {
+        id: Option<Uuid>,
+        spec: Spec,
+    },
+    Pause {
+        id: Uuid,
+        paused: bool,
+    },
+    DeleteRule {
+        id: Uuid,
+    },
+    Run {
+        id: Uuid,
+    },
 }
 
 impl Registry {
@@ -544,9 +573,51 @@ mod tests {
             finished: 5,
             result,
             detail: String::new(),
-            changes: Vec::new(),
+            packages: Default::default(),
             images: Vec::new(),
         }
+    }
+
+    #[test]
+    fn apt_defaults_migrate_and_dispatch_uses_current_opt_outs() {
+        let mut plan: Automation =
+            serde_json::from_str(r#"{"allow_major":false,"groups":{},"rules":{}}"#).unwrap();
+        assert!(plan.apt.allow_removals && plan.apt.autoremove && plan.apt.autoclean);
+        let targets = Targets::from([guest("pi")]);
+        plan.change(
+            Edit::Rule {
+                id: None,
+                spec: spec(),
+            },
+            &targets,
+            0,
+        )
+        .unwrap();
+        let id = *plan.rules.keys().next().unwrap();
+        let policy = AptPolicy {
+            allow_removals: false,
+            autoremove: true,
+            autoclean: false,
+        };
+        for apt in [Some(policy), None] {
+            plan.change(
+                Edit::Settings {
+                    allow_major: false,
+                    apt,
+                },
+                &targets,
+                1,
+            )
+            .unwrap();
+        }
+        let mut restored: Automation =
+            serde_json::from_slice(&serde_json::to_vec(&plan).unwrap()).unwrap();
+        let sent = restored.change(Edit::Run { id }, &targets, 2).unwrap();
+        let Action::Maintenance(work) = &sent[0].1.action else {
+            panic!("expected maintenance");
+        };
+        assert_eq!(work.apt, policy);
+        assert!(!work.allow_major);
     }
 
     #[test]
@@ -582,6 +653,7 @@ mod tests {
             plan.change(
                 Edit::Settings {
                     allow_major: !enabled,
+                    apt: None,
                 },
                 &targets,
                 3,
@@ -590,13 +662,13 @@ mod tests {
         }
         let mut check = spec();
         check.mode = Mode::Check;
-        assert!(!check.work(id, true).allow_major);
+        assert!(!check.work(id, true, plan.apt).allow_major);
         assert!(
             !Spec {
                 docker: None,
                 ..spec()
             }
-            .work(id, true)
+            .work(id, true, plan.apt)
             .allow_major
         );
     }

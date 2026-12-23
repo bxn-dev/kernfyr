@@ -3,7 +3,6 @@ mod schedule;
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -103,10 +102,11 @@ impl Target {
 
 impl Fleet {
     pub async fn load() -> laravel::Result<Self> {
+        let app = &laravel::config().app;
         Ok(Self {
-            identity: Identity::load(Path::new("storage/identity.pem"))?,
-            binary_hash: checksum(&tokio::fs::read(BINARY).await?),
-            installer_hash: checksum(&tokio::fs::read(INSTALLER).await?),
+            identity: Identity::load(&app.storage_path("identity.pem"))?,
+            binary_hash: checksum(&tokio::fs::read(app.base_path.join(BINARY)).await?),
+            installer_hash: checksum(&tokio::fs::read(app.base_path.join(INSTALLER)).await?),
             live: Mutex::new(Registry {
                 revision: Uuid::new_v4(),
                 ..Registry::default()
@@ -483,6 +483,7 @@ pub async fn dispatch(
         return Ok(problem(422, "Auftrag ungültig."));
     };
     let mut registry = fleet.live.lock().await;
+    let apt = registry.automation.apt;
     let Some(target) = registry.targets.get_mut(&id) else {
         return Ok(problem(404, "Zielsystem nicht gefunden."));
     };
@@ -499,7 +500,7 @@ pub async fn dispatch(
         "scan" => Action::Scan,
         "upgrade" => {
             let Some(plan) = target.report.state.plan.as_ref().filter(|plan| {
-                !plan.packages.updates.is_empty()
+                plan.packages.pending()
                     && form
                         .plan
                         .as_deref()
@@ -510,7 +511,13 @@ pub async fn dispatch(
                     "Der Paketstand ist nicht mehr aktuell. Prüfe die Liste erneut.",
                 ));
             };
-            Action::Upgrade { plan: plan.id }
+            if !apt.allow_removals && !plan.packages.removals.is_empty() {
+                return Ok(problem(
+                    409,
+                    "Für dieses Update sind Paketentfernungen nötig. Sie sind in den Einstellungen deaktiviert.",
+                ));
+            }
+            Action::Upgrade { plan: plan.id, apt }
         }
         "compose_scan" | "compose_update" | "compose_major" if !target.report.compose_supported => {
             return Ok(problem(
@@ -547,7 +554,7 @@ pub async fn dispatch(
         "inventory" => Action::Inventory,
         "preview" => {
             let Some(package) = form.package.filter(|p| package_name(p)) else {
-                return Ok(problem(422, "Gib einen Debian-Paketnamen an."));
+                return Ok(problem(422, "Gib einen APT-Paketnamen an."));
             };
             Action::Preview { package }
         }
