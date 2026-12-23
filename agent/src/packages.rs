@@ -541,7 +541,7 @@ dep - - none < 1.2 all foreign **CONFIGURE**\n";
     #[tokio::test]
     async fn only_a_started_process_counts_as_an_update_attempt() {
         assert!(Transaction::spawn(&mut command("/dev/null/apt-get")).is_err());
-        let started = Transaction::spawn(&mut command("false")).unwrap();
+        let started = Transaction::spawn(command("/bin/sh").args(["-c", "exit 1"])).unwrap();
         assert!(started.finish().await.is_err());
     }
 
