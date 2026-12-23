@@ -1,0 +1,254 @@
+@layer components {
+    .policies {
+        max-width: 62rem;
+        gap: 2rem;
+        padding: 2rem var(--pad) 4rem;
+    }
+    .policies legend {
+        font-size: 1.15rem;
+    }
+    .policies fieldset {
+        gap: 0;
+    }
+    .policies label {
+        padding-block: 1.2rem;
+        border-bottom: 1px solid var(--color-line);
+        display: grid;
+        align-items: center;
+        gap: 0.3rem 2rem;
+        grid-template-columns: minmax(0, 1fr) auto;
+        cursor: pointer;
+    }
+    .policies label strong {
+        font-size: 0.97rem;
+    }
+    .policies label span {
+        max-width: 74ch;
+    }
+    .policies p {
+        margin-top: 1rem;
+        font-size: 0.84rem;
+    }
+    .policies input[role='switch'] {
+        grid-column: 2;
+        grid-row: 1 / 3;
+        appearance: none;
+        width: 2.5rem;
+        height: 1.45rem;
+        border: 1px solid #838c91;
+        border-radius: 2rem;
+        padding: 0.18rem;
+        cursor: pointer;
+        transition: background-color 0.18s;
+    }
+    .policies input[role='switch']::after {
+        display: block;
+        content: '';
+        width: 0.96rem;
+        height: 0.96rem;
+        border-radius: 50%;
+        background: var(--color-ink);
+        transition: transform 0.18s;
+    }
+    .policies input[role='switch']:checked {
+        background: var(--color-accent);
+        border-color: var(--color-accent);
+    }
+    .policies input[role='switch']:checked::after {
+        transform: translateX(1.05rem);
+        background: #100d0b;
+    }
+    .planner {
+        display: grid;
+        grid-template-columns: clamp(16rem, 26vw, 26rem) minmax(0, 1fr);
+        min-height: calc(100dvh - var(--header) - 5rem);
+    }
+    .planner aside {
+        background: var(--surface);
+        padding: 1.5rem var(--pad);
+        border-right: 1px solid var(--color-line);
+    }
+    .group-row {
+        padding-block: 1rem;
+        border-bottom: 1px solid var(--color-line);
+    }
+    .group-row small {
+        font: 400 0.8rem var(--font-mono);
+        margin-left: 0.3rem;
+    }
+    .planner p {
+        font-size: 0.83rem;
+    }
+    .group-row p,
+    .job-meta p {
+        margin-top: 0.2rem;
+    }
+    .job-row {
+        padding: 1.5rem var(--pad);
+        border-bottom: 1px solid var(--color-line);
+    }
+    .job-meta {
+        display: grid;
+        align-items: center;
+        grid-template-columns: 1fr 1fr auto;
+        gap: 0.7rem 1rem;
+    }
+    .job-meta h3 {
+        font-size: 1.1rem;
+    }
+    .job-meta .toolbar {
+        gap: 0.34rem;
+    }
+    .scope-summary {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.25rem 1.4rem;
+        margin-top: 0.95rem;
+    }
+    .batch {
+        margin-top: 1.1rem;
+        font-size: 0.82rem;
+    }
+    .batch summary {
+        display: flex;
+        align-items: center;
+        gap: 0.7rem;
+        color: var(--color-muted);
+    }
+    .batch[open] summary svg {
+        rotate: 90deg;
+    }
+    .batch > div {
+        padding: 0.65rem 0;
+        border-top: 1px solid var(--color-line);
+    }
+    .batch > div:first-of-type {
+        margin-top: 0.7rem;
+    }
+    .batch .sent {
+        color: var(--color-accent);
+    }
+    .batch :is(.missed, .blocked, .unsupported) {
+        color: var(--color-warn);
+    }
+    .trail {
+        display: flex;
+        flex: 1;
+        min-width: 1rem;
+        height: 0.36rem;
+        gap: 2px;
+    }
+    .trail i {
+        flex: 1;
+        background: currentColor;
+    }
+    .trail .sent {
+        background: linear-gradient(90deg, currentColor 20%, #ffdea9 50%, currentColor 80%);
+        background-size: 200% 100%;
+        animation: batch 2s linear infinite;
+    }
+    @keyframes batch {
+        to {
+            background-position: -200% 0;
+        }
+    }
+    .pair,
+    .window,
+    .week {
+        display: grid;
+        gap: 0.8rem;
+        grid-template-columns: 1fr 1fr;
+    }
+    .picker {
+        display: grid;
+        gap: 0.5rem;
+        margin-top: 0.5rem;
+    }
+    .choices {
+        max-height: 12rem;
+        overflow: auto;
+        scrollbar-width: thin;
+        border-block: 1px solid var(--color-line);
+    }
+    .choices p {
+        padding: 1rem 0;
+    }
+    .choices label {
+        display: flex;
+        gap: 0.6rem;
+        padding: 0.6rem 0.4rem;
+        align-items: center;
+        cursor: pointer;
+    }
+    .choices label:has(:checked) {
+        background: #ff613b12;
+    }
+    .choices :is(code:last-child, small) {
+        margin-left: auto;
+    }
+    .picker code:last-child {
+        margin-left: 0;
+    }
+    .window {
+        grid-template-columns: 1fr 1fr 1.6fr;
+    }
+    .week {
+        grid-template-columns: repeat(7, 1fr);
+        gap: 0.35rem;
+    }
+    .week label {
+        display: grid;
+        justify-items: center;
+        gap: 0.4rem;
+        padding-block: 0.6rem;
+        background: var(--layer);
+        border-radius: 0.28rem;
+        cursor: pointer;
+    }
+    @media (max-width: 65rem) {
+        .job-meta {
+            grid-template-columns: minmax(0, 1fr) auto;
+        }
+        .job-meta > .toolbar:last-child {
+            grid-column: 2;
+            grid-row: 1 / 3;
+        }
+    }
+    @media (max-width: 46rem) {
+        .planner {
+            display: flex;
+            flex-direction: column-reverse;
+            justify-content: flex-end;
+        }
+        .planner aside {
+            border: 0;
+        }
+        .policies label {
+            column-gap: 0.95rem;
+        }
+        .policies input[role='switch'] {
+            grid-row: 1;
+        }
+        .policies label span {
+            grid-column: 1 / 3;
+        }
+        .job-meta,
+        .pair {
+            display: flex;
+            flex-direction: column;
+            align-items: start;
+        }
+        .pair label {
+            width: 100%;
+        }
+        .batch summary {
+            gap: 0.42rem;
+        }
+        .window {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .window label:last-child {
+            grid-column: 1 / 3;
+        }
+    }
+}

@@ -3,3 +3,9 @@
 target
 storage
 tests
+node_modules
+public/build
+public/hot
+dist
+.agents
+beispiel-mockup.html

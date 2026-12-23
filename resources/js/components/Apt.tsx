@@ -1,0 +1,349 @@
+import { Link, useForm, useHttp } from '@inertiajs/react';
+import { useEffect, useState } from 'react';
+import { available, current, name, pending, securityUpdates, time } from '@/fleet';
+import type { AptPolicy, Plan, Target } from '@/types/fleet';
+import { Actions, Dialog, Empty, ErrorMessage, Search } from './Controls';
+import { Icon } from './Icon';
+import { Approval, JobButton, Packages, Removals, usePending } from './Operations';
+
+function Suggestions({ id, prefix, pick }: { id: string; prefix: string; pick: (value: string) => void }) {
+    const { post, cancel } = useHttp<{ prefix: string }, { names: string[] }>({ prefix });
+    const [names, setNames] = useState<string[]>();
+    const [error, setError] = useState(false);
+    useEffect(() => {
+        let current = true;
+        const timer = setTimeout(() => {
+            void post(`/api/targets/${id}/packages`).then(
+                (response) => {
+                    if (current) setNames(response.names);
+                },
+                () => {
+                    if (current) setError(true);
+                },
+            );
+        }, 250);
+        return () => {
+            current = false;
+            clearTimeout(timer);
+            cancel();
+        };
+    }, [cancel, id, post]);
+    return (
+        <div className="suggestions" aria-live="polite">
+            {error ? (
+                <p>Paketsuche nicht verfügbar. Du kannst den Paketnamen direkt eingeben.</p>
+            ) : names?.length === 0 ? (
+                <p>Keine passenden Pakete.</p>
+            ) : (
+                names?.map((pkg) => (
+                    <button key={pkg} type="button" className="small" onClick={() => pick(pkg)}>
+                        {pkg}
+                    </button>
+                ))
+            )}
+        </div>
+    );
+}
+
+function Preview({ target, close, done }: { target: Target; close: () => void; done: () => void }) {
+    const form = useForm({ action: 'preview', package: '' });
+    const job = usePending(target, done);
+    const prefix = form.data.package.trim();
+    const [picked, setPicked] = useState(false);
+    const locked = form.processing || job.waiting;
+    return (
+        <Dialog title="Paket installieren" close={close}>
+            <form
+                autoComplete="off"
+                onSubmit={(event) => {
+                    event.preventDefault();
+                    form.transform((data) => ({ ...data, package: prefix }));
+                    form.post(`/systeme/${target.id}/auftraege`, {
+                        preserveScroll: true,
+                        onSuccess: ({ flash }) => job.track(flash.job),
+                    });
+                }}
+            >
+                <p>APT · {name(target)}</p>
+                <label>
+                    Paketname
+                    <input
+                        type="search"
+                        placeholder="z. B. htop"
+                        minLength={2}
+                        maxLength={255}
+                        required
+                        spellCheck={false}
+                        autoCapitalize="off"
+                        readOnly={locked}
+                        value={form.data.package}
+                        onChange={(e) => {
+                            setPicked(false);
+                            form.setData('package', e.target.value);
+                        }}
+                    />
+                </label>
+                {available(target) && !locked && !picked && /^[a-z0-9][a-z0-9.+-]+$/.test(prefix) && (
+                    <Suggestions
+                        key={prefix}
+                        id={target.id}
+                        prefix={prefix}
+                        pick={(value) => {
+                            setPicked(true);
+                            form.setData('package', value);
+                        }}
+                    />
+                )}
+                <ErrorMessage>{form.errors.action || job.error}</ErrorMessage>
+                {job.waiting && <p role="status">{job.step}</p>}
+                <Actions
+                    label={locked ? 'Prüfe …' : 'Installation prüfen'}
+                    disabled={locked || !available(target)}
+                    cancel={close}
+                />
+            </form>
+        </Dialog>
+    );
+}
+
+type Review = { plan: Plan; package?: string; policy: AptPolicy };
+
+function ApprovePlan({
+    target,
+    review,
+    close,
+    policy,
+}: {
+    target: Target;
+    review: Review;
+    close: () => void;
+    policy: AptPolicy;
+}) {
+    const { plan, package: pkg, policy: allowed } = review;
+    const { updates, removals } = plan.packages;
+    const { state } = target.report;
+    const stale = pkg
+        ? state.install?.plan.id !== plan.id
+        : state.plan?.id !== plan.id ||
+          allowed.autoremove !== policy.autoremove ||
+          allowed.autoclean !== policy.autoclean ||
+          allowed.allow_removals !== policy.allow_removals;
+    const cleanup = [
+        allowed.autoremove && 'verwaiste Abhängigkeiten entfernen',
+        allowed.autoclean && 'veraltete Downloads löschen',
+    ].filter(Boolean);
+    return (
+        <Approval
+            target={target}
+            title={pkg ? 'Installation prüfen' : 'Update freigeben'}
+            task={pkg ? { action: 'install', plan: plan.id } : { action: 'upgrade', plan: plan.id, apt: allowed }}
+            close={close}
+            stale={stale}
+            label={
+                pkg
+                    ? 'Jetzt installieren'
+                    : removals?.length
+                      ? 'Update starten'
+                      : `${updates.length} ${updates.length === 1 ? 'Paket' : 'Pakete'} installieren`
+            }
+        >
+            <p>
+                {pkg && (
+                    <>
+                        <b>{pkg}</b> ·{' '}
+                    </>
+                )}
+                Geprüft: {time(plan.checked)}
+            </p>
+            <div className="review" tabIndex={0} role="region" aria-label="Geplante Paketänderungen">
+                <Removals list={removals} title="Für das Update entfernen" />
+                <Packages list={updates} />
+            </div>
+            {!pkg && cleanup.length > 0 && <p>Danach systemweit {cleanup.join(' und ')}, auch bei einem Fehler.</p>}
+        </Approval>
+    );
+}
+
+export function Apt({ target, policy }: { target: Target; policy: AptPolicy }) {
+    const [preview, setPreview] = useState(false);
+    const [review, setReview] = useState<Review>();
+    const [search, setSearch] = useState('');
+    const { plan, install } = target.report.state;
+    const action = current(target)?.job.action;
+    const updating =
+        action?.kind === 'scan' ||
+        action?.kind === 'upgrade' ||
+        action?.kind === 'install' ||
+        (action?.kind === 'maintenance' && action.packages);
+    const changes = plan?.packages;
+    const blocked = !!changes?.removals?.length && !policy.allow_removals;
+    const excluded = changes && (changes.held.length || changes.kept.length);
+    const packages =
+        changes?.updates.filter((pkg) => pkg.name.toLowerCase().includes(search.trim().toLowerCase())) ?? [];
+    function showInstall() {
+        setPreview(false);
+        if (install) setReview({ ...install, policy });
+    }
+    return (
+        <>
+            <div className="between">
+                <div>
+                    <h2>Pakete {changes?.method === 'full_upgrade' && <code>· full-upgrade</code>}</h2>
+                    {plan && <small>Geprüft: {time(plan.checked)}</small>}
+                </div>
+                <div className="toolbar flex-wrap">
+                    {target.report.inventory && (
+                        <button disabled={!available(target)} onClick={() => setPreview(true)}>
+                            <Icon icon="plus" />
+                            Paket installieren
+                        </button>
+                    )}
+                    <JobButton task={{ action: 'scan' }} icon="scan" target={target}>
+                        Neu prüfen
+                    </JobButton>
+                    {plan && pending(target) > 0 && (
+                        <button
+                            className="primary"
+                            disabled={!available(target) || blocked}
+                            onClick={() => setReview({ plan, policy })}
+                        >
+                            <Icon icon="download" />
+                            Aktualisieren
+                        </button>
+                    )}
+                </div>
+            </div>
+            {install && (
+                <div className="between notice">
+                    <span>
+                        <code>{install.package}</code> · Installation vorbereitet
+                    </span>
+                    <button className="small" disabled={!available(target)} onClick={showInstall}>
+                        Ansehen <Icon icon="next" />
+                    </button>
+                </div>
+            )}
+            {blocked && (
+                <p className="notice warn">
+                    Update gestoppt: Paketentfernungen sind in den{' '}
+                    <Link className="text-link" href="/einstellungen">
+                        Einstellungen
+                    </Link>{' '}
+                    deaktiviert.
+                </p>
+            )}
+            {updating && !packages.length && !changes?.removals?.length && !search ? (
+                <p role="status">Die Paketliste wird nach dem Lauf aktualisiert.</p>
+            ) : changes ? (
+                <>
+                    <Removals
+                        list={changes.removals}
+                        title={
+                            changes.method === 'autoremove' ? 'Verwaiste Abhängigkeiten' : 'Für das Update entfernen'
+                        }
+                    />
+                    {changes.held.length > 0 && (
+                        <p>
+                            <b>Gehalten:</b> {changes.held.join(', ')}
+                        </p>
+                    )}
+                    {changes.kept.length > 0 && (
+                        <p>
+                            <b>Von APT zurückgestellt:</b> {changes.kept.join(', ')}
+                        </p>
+                    )}
+                    {changes.updates.length > 0 ? (
+                        <>
+                            <div className="between">
+                                <span>
+                                    {changes.updates.length} aktualisierbar ·{' '}
+                                    <b className={changes.updates.some((pkg) => pkg.security) ? 'warn' : ''}>
+                                        {securityUpdates(changes.updates)}
+                                    </b>
+                                </span>
+                                {(changes.updates.length > 8 || search) && (
+                                    <Search label="Paket suchen" value={search} onChange={setSearch} />
+                                )}
+                            </div>
+                            {packages.length ? <Packages list={packages} /> : <p>Kein Paket gefunden.</p>}
+                        </>
+                    ) : (
+                        !changes.removals?.length &&
+                        (excluded ? (
+                            <Empty icon="warning" title="Pakete ausgenommen">
+                                <p>
+                                    {changes.kept.length
+                                        ? 'Prüfe die zurückgestellten Pakete auf dem Gast.'
+                                        : 'Der Agent ändert keine gehaltenen Pakete.'}
+                                </p>
+                            </Empty>
+                        ) : (
+                            <Empty icon="confirm" title="Keine offenen Paketupdates" />
+                        ))
+                    )}
+                </>
+            ) : (
+                <Empty icon="scan" title="Noch keine Paketprüfung">
+                    <p>Wähle „Neu prüfen“, um nach Updates zu suchen.</p>
+                </Empty>
+            )}
+            {preview && <Preview target={target} close={() => setPreview(false)} done={showInstall} />}
+            {review && (
+                <ApprovePlan target={target} review={review} policy={policy} close={() => setReview(undefined)} />
+            )}
+        </>
+    );
+}
+
+export function Services({ target }: { target: Target }) {
+    const [search, setSearch] = useState('');
+    const inventory = target.report.inventory;
+    if (!inventory) return <p>Aktualisiere den Agenten über „System hinzufügen“.</p>;
+    const { checked, services } = inventory;
+    const filtered = services?.filter((s) => s.unit.toLowerCase().includes(search.toLowerCase().trim()));
+    return (
+        <>
+            <div className="between">
+                <div>
+                    <h2>systemd-Dienste</h2>
+                    <small>Stand: {time(checked)}</small>
+                </div>
+                <JobButton task={{ action: 'inventory' }} icon="reload" target={target}>
+                    Bestand einlesen
+                </JobButton>
+            </div>
+            {services && filtered ? (
+                <>
+                    <div className="between">
+                        <strong>
+                            {services.filter((s) => s.active).length} von {services.length} aktiv
+                        </strong>
+                        <Search label="Dienst suchen" value={search} onChange={setSearch} />
+                    </div>
+                    <div className="units">
+                        {filtered.map((s) => (
+                            <div className="between" key={s.unit}>
+                                <code>{s.unit}</code>
+                                {s.active ? (
+                                    <span className="good">Aktiv</span>
+                                ) : (
+                                    <JobButton
+                                        variant="small"
+                                        task={{ action: 'start_service', unit: s.unit }}
+                                        icon="play"
+                                        target={target}
+                                    >
+                                        Starten<span className="sr-only"> · {s.unit}</span>
+                                    </JobButton>
+                                )}
+                            </div>
+                        ))}
+                        {!filtered.length && <p>Kein Dienst gefunden.</p>}
+                    </div>
+                </>
+            ) : (
+                <p>Dienste nicht verfügbar. Lies den Bestand erneut ein.</p>
+            )}
+        </>
+    );
+}

@@ -12,7 +12,8 @@ use updater_link::{
 use uuid::Uuid;
 
 use super::schedule::Schedule;
-use super::{Fleet, Registry, Target, body, problem};
+use super::{Fleet, Registry, Target, body};
+use crate::http::{form_errors, visit};
 
 type Targets = BTreeMap<String, Target>;
 type Dispatch = Vec<(String, Job)>;
@@ -471,16 +472,43 @@ impl Registry {
 }
 
 pub(crate) async fn edit(fleet: Inject<Fleet>, request: Request) -> laravel::Result<Response> {
+    let problem = form_errors(&request, "action");
     let Some(edit) = body::<Edit>(&request) else {
         return Ok(problem(422, "Prüfe die Angaben zur Automatisierung."));
     };
     let mut registry = fleet.live.lock().await;
+    let revision = request.header("X-Updater-Config");
+    if (revision.is_some() || visit(&request).is_some())
+        && revision.and_then(|v| v.parse::<Uuid>().ok()) != Some(registry.config_revision)
+    {
+        return Ok(problem(
+            409,
+            "Die Konfiguration wurde inzwischen geändert. Prüfe den neuen Stand, bevor du fortfährst.",
+        ));
+    }
+    let changes_config = !matches!(edit, Edit::Run { .. });
     let mut automation = registry.automation.clone();
+    let note = match &edit {
+        Edit::Run { .. } => "Job gestartet.",
+        Edit::Pause { paused: true, .. } => "Job pausiert.",
+        Edit::Pause { paused: false, .. } => "Job fortgesetzt.",
+        Edit::DeleteGroup { .. } => "Gruppe gelöscht.",
+        Edit::DeleteRule { .. } => "Job gelöscht.",
+        Edit::Settings { .. } => "Einstellungen gespeichert.",
+        Edit::Group { .. } => "Gruppe gespeichert.",
+        Edit::Rule { .. } => "Job gespeichert.",
+    };
     let jobs = match automation.change(edit, &registry.targets, now()) {
         Ok(jobs) => jobs,
         Err(message) => return Ok(problem(422, message)),
     };
     registry.save_and_dispatch(automation, jobs).await?;
+    if changes_config {
+        registry.config_revision = registry.revision;
+    }
+    if let Some(page) = visit(&request) {
+        return Ok(page.flash("notice", note).back().into_response());
+    }
     Ok(Json(json!({ "saved": true })).into_response())
 }
 

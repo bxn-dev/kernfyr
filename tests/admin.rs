@@ -2,6 +2,11 @@ use laravel::testing::prelude::*;
 
 fn application() -> Application {
     let root = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/resources"),
+        root.path().join("resources"),
+    )
+    .unwrap();
     for path in ["storage", "dist", "agent"] {
         std::fs::create_dir(root.path().join(path)).unwrap();
     }
@@ -28,6 +33,251 @@ fn application() -> Application {
         ])
         .refresh_database()
         .create()
+}
+
+#[laravel::test(app = application)]
+async fn web_login_checks_confirmation_and_revokes_page_access_on_logout(app: Application) {
+    for path in ["/", "/docker", "/jobs", "/einstellungen", "/verlauf"] {
+        app.get(path).await.assert_redirect_to("/anmelden");
+    }
+    let login = app.get("/anmelden").await;
+    login
+        .assert_ok()
+        .assert_header("x-frame-options", "DENY")
+        .assert_inertia()
+        .component("Login")
+        .equals("setup", true)
+        .missing("fleet");
+
+    let password = "first test password";
+    let bad = app
+        .post("/einrichten")
+        .header("X-Inertia", "true")
+        .with_cookies_from(&login)
+        .from("/anmelden")
+        .json(json!({"password": password, "password_confirmation": "wrong"}))
+        .await;
+    bad.assert_redirect_to("/anmelden");
+    let retry = app.get("/anmelden").with_cookies_from(&bad).await;
+    retry
+        .assert_inertia()
+        .equals("setup", true)
+        .has("errors.password")
+        .missing("password");
+    let signed_in = app
+        .post("/einrichten")
+        .header("X-Inertia", "true")
+        .with_cookies_from(&retry)
+        .json(json!({"password": password, "password_confirmation": password}))
+        .await;
+    signed_in.assert_redirect_to("/");
+    let logged_out = app
+        .post("/abmelden")
+        .header("X-Inertia", "true")
+        .with_cookies_from(&signed_in)
+        .await;
+    logged_out.assert_redirect_to("/anmelden");
+    app.get("/docker")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_redirect_to("/anmelden");
+    let restored = app
+        .get("/anmelden")
+        .header("X-Inertia", "true")
+        .with_cookies_from(&logged_out)
+        .await;
+    restored
+        .assert_header("cache-control", "no-store")
+        .assert_json(json!({"component": "Login", "clearHistory": true}))
+        .assert_inertia()
+        .missing("fleet");
+    app.post("/anmelden")
+        .header("X-Inertia", "true")
+        .with_cookies_from(&restored)
+        .json(json!({"password": password}))
+        .await
+        .assert_redirect_to("/");
+}
+
+#[laravel::test(app = application)]
+async fn pages_expose_the_right_snapshot_and_only_reload_changes(app: Application) {
+    let admin = app
+        .post("/api/setup")
+        .json(json!({"password": "first test password"}))
+        .await;
+    for (url, name) in [
+        ("/", "Overview"),
+        ("/systeme/test/laeufe", "Overview"),
+        ("/docker", "Docker"),
+        ("/docker/test/edge", "Docker"),
+        ("/einstellungen", "Settings"),
+        ("/jobs", "Jobs"),
+        ("/verlauf", "History"),
+    ] {
+        let response = app.get(url).with_cookies_from(&admin).await;
+        let page = response.assert_ok().assert_inertia();
+        page.component(name)
+            .has("fleet.central.version")
+            .has_count("fleet.targets", 0)
+            .missing("admin");
+        match url {
+            "/" => {
+                page.has_count("activity", 0).missing("runs");
+            }
+            "/systeme/test/laeufe" => {
+                page.equals("system", "test")
+                    .equals("tab", "laeufe")
+                    .has_count("runs", 0);
+            }
+            "/docker/test/edge" => {
+                page.equals("system", "test").equals("project", "edge");
+            }
+            "/verlauf" => {
+                page.has_count("runs", 0);
+            }
+            _ => {}
+        }
+    }
+    let snapshot = app.get("/api/fleet").with_cookies_from(&admin).await;
+    let data = snapshot.json();
+    let revision = data["revision"].as_str().unwrap();
+    let poll = || {
+        app.get("/")
+            .with_cookies_from(&admin)
+            .header("X-Inertia", "true")
+            .header("X-Inertia-Partial-Component", "Overview")
+            .header("X-Inertia-Partial-Data", "fleet,activity")
+            .header("X-Updater-Revision", revision)
+    };
+    poll()
+        .await
+        .assert_inertia()
+        .missing("fleet")
+        .missing("activity");
+    app.get("/verlauf")
+        .with_cookies_from(&admin)
+        .header("X-Inertia", "true")
+        .header("X-Inertia-Partial-Component", "History")
+        .header("X-Inertia-Partial-Data", "fleet,runs")
+        .header("X-Updater-Revision", revision)
+        .header("X-Updater-Oldest-Run", "1")
+        .await
+        .assert_inertia()
+        .missing("fleet")
+        .has_count("runs", 0);
+    let saved = app
+        .post("/automatisierung")
+        .with_cookies_from(&admin)
+        .header("X-Inertia", "true")
+        .header(
+            "X-Updater-Config",
+            data["config_revision"].as_str().unwrap(),
+        )
+        .from("/einstellungen")
+        .json(json!({"action": "settings", "allow_major": true}))
+        .await;
+    saved.assert_redirect_to("/einstellungen");
+    app.get("/einstellungen")
+        .with_cookies_from(&saved)
+        .await
+        .assert_inertia()
+        .has_flash("notice")
+        .equals("fleet.automation.allow_major", true);
+    poll().await.assert_inertia().has("fleet").has("activity");
+}
+
+#[laravel::test(app = application)]
+async fn stale_web_forms_cannot_restore_major_updates_or_approve_different_apt_hooks(
+    app: Application,
+) {
+    let admin = app
+        .post("/api/setup")
+        .json(json!({"password": "first test password"}))
+        .await;
+    let snapshot = app.get("/api/fleet").with_cookies_from(&admin).await;
+    let data = snapshot.json();
+    let revision = data["config_revision"].as_str().unwrap();
+    let old_policy = &data["automation"]["apt"];
+    app.post("/api/automation")
+        .with_cookies_from(&admin)
+        .json(json!({
+            "action": "settings", "allow_major": false,
+            "apt": { "allow_removals": true, "autoremove": false, "autoclean": false }
+        }))
+        .await
+        .assert_ok();
+
+    for (url, body, text) in [
+        (
+            "/automatisierung",
+            json!({"action": "settings", "allow_major": true, "apt": old_policy}),
+            "Die Konfiguration wurde inzwischen geändert. Prüfe den neuen Stand, bevor du fortfährst.",
+        ),
+        (
+            "/systeme/test/auftraege",
+            json!({"action": "upgrade", "apt": old_policy, "plan": "test"}),
+            "Die APT-Einstellungen haben sich geändert. Prüfe das Update erneut.",
+        ),
+    ] {
+        let response = app
+            .post(url)
+            .with_cookies_from(&admin)
+            .header("X-Inertia", "true")
+            .header("X-Updater-Config", revision)
+            .from("/")
+            .json(body)
+            .await;
+        response.assert_redirect_to("/");
+        app.get("/")
+            .with_cookies_from(&response)
+            .await
+            .assert_inertia()
+            .equals("errors.action", text)
+            .equals("fleet.automation.allow_major", false)
+            .equals("fleet.automation.apt.autoremove", false);
+    }
+}
+
+#[laravel::test(app = application)]
+async fn web_forms_return_errors_to_the_originating_page_without_stack_content(app: Application) {
+    let admin = app
+        .post("/api/setup")
+        .json(json!({"password": "first test password"}))
+        .await;
+    for (path, data, field) in [
+        (
+            "/systeme",
+            json!({"host":"bad host","pin":"bad","port":9443}),
+            "host",
+        ),
+        (
+            "/systeme/test/auftraege",
+            json!({"action":"scan"}),
+            "action",
+        ),
+        (
+            "/systeme/test/stacks",
+            json!({"project":"!", "compose":"bad", "env":"TOKEN=sensitive-value"}),
+            "project",
+        ),
+        ("/automatisierung", json!({"action":"unknown"}), "action"),
+    ] {
+        let failed = app
+            .post(path)
+            .with_cookies_from(&admin)
+            .header("X-Inertia", "true")
+            .from("/docker")
+            .json(data)
+            .await;
+        failed.assert_redirect_to("/docker");
+        app.get("/docker")
+            .header("X-Inertia", "true")
+            .with_cookies_from(&failed)
+            .await
+            .assert_dont_see("sensitive-value")
+            .assert_inertia()
+            .has(&format!("errors.{field}"));
+    }
 }
 
 #[laravel::test(app = application)]

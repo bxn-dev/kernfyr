@@ -14,15 +14,16 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::time::{self, Instant};
 use updater_link::{
-    Action, Channel, Command, Event, Identity, Job, Pin, Report, Stack, checksum, now, package_name,
+    Action, AptPolicy, Channel, Command, Event, Identity, Job, Pin, Report, Stack, checksum, now,
+    package_name,
 };
 use uuid::Uuid;
 
-use crate::problem;
+use crate::http::{form_errors, problem, visit};
 
 pub const BINARY: &str = "dist/updater-agent";
 pub const INSTALLER: &str = "agent/install.sh";
-const RETENTION: i64 = 30 * 24 * 3600;
+pub(crate) const RETENTION: i64 = 30 * 24 * 3600;
 
 pub struct Fleet {
     identity: Identity,
@@ -34,6 +35,8 @@ pub struct Fleet {
 #[derive(Default)]
 struct Registry {
     revision: Uuid,
+    // Agent progress must not invalidate an open editor.
+    config_revision: Uuid,
     targets: BTreeMap<String, Target>,
     automation: planner::Automation,
 }
@@ -109,6 +112,7 @@ impl Fleet {
             installer_hash: checksum(&tokio::fs::read(app.base_path.join(INSTALLER)).await?),
             live: Mutex::new(Registry {
                 revision: Uuid::new_v4(),
+                config_revision: Uuid::new_v4(),
                 ..Registry::default()
             }),
         })
@@ -156,6 +160,7 @@ impl Fleet {
             let mut registry = self.live.lock().await;
             registry.targets.insert(id.clone(), target);
             registry.revision = Uuid::new_v4();
+            registry.config_revision = registry.revision;
         }
         let fleet = Arc::clone(self);
         drop(task::spawn(async move {
@@ -340,15 +345,17 @@ async fn initial_report(channel: &mut Channel) -> Result<Box<Report>> {
 }
 
 pub async fn overview(fleet: Inject<Fleet>, request: Request) -> Json<Value> {
+    Json(snapshot(&fleet, request.header("x-updater-revision")).await)
+}
+
+pub async fn snapshot(fleet: &Fleet, since: Option<&str>) -> Value {
     let registry = fleet.live.lock().await;
-    if request
-        .header("x-updater-revision")
-        .is_some_and(|s| s == registry.revision.to_string())
-    {
-        return Json(json!({ "revision": registry.revision }));
+    if since.is_some_and(|s| s == registry.revision.to_string()) {
+        return json!({ "revision": registry.revision });
     }
-    Json(json!({
+    json!({
         "revision": registry.revision,
+        "config_revision": registry.config_revision,
         "targets": registry.targets.values().collect::<Vec<_>>(),
         "automation": registry.automation,
         "central": {
@@ -358,7 +365,7 @@ pub async fn overview(fleet: Inject<Fleet>, request: Request) -> Json<Value> {
             "binary": fleet.binary_hash,
             "installer": fleet.installer_hash,
         },
-    }))
+    })
 }
 
 #[laravel::input]
@@ -383,7 +390,10 @@ fn valid_host(host: &str) -> bool {
 }
 
 pub async fn enroll(fleet: Inject<Fleet>, request: Request) -> laravel::Result<Response> {
-    let form: Enrollment = request.json()?;
+    let problem = form_errors(&request, "host");
+    let Some(form) = body::<Enrollment>(&request) else {
+        return Ok(problem(422, "Prüfe Adresse, Port und Fingerabdruck."));
+    };
     let host = form.host.trim().to_ascii_lowercase();
     let port = form.port;
     let label = form.label.unwrap_or_default().trim().to_owned();
@@ -456,6 +466,10 @@ pub async fn enroll(fleet: Inject<Fleet>, request: Request) -> laravel::Result<R
     Arc::<Fleet>::from(fleet)
         .track(target, Some(channel))
         .await?;
+    if let Some(page) = visit(&request) {
+        page.flash("notice", "System verbunden.");
+        return Ok(Redirect::to(format!("/systeme/{id}")).into_response());
+    }
     Ok(Json(json!({ "id": id })).with_status(201))
 }
 
@@ -464,6 +478,7 @@ pub async fn enroll(fleet: Inject<Fleet>, request: Request) -> laravel::Result<R
 struct JobRequest {
     action: String,
     plan: Option<String>,
+    apt: Option<AptPolicy>,
     package: Option<String>,
     unit: Option<String>,
     project: Option<String>,
@@ -474,16 +489,33 @@ fn body<T: serde::de::DeserializeOwned>(request: &Request) -> Option<T> {
     serde_json::from_slice(request.content()?).ok()
 }
 
+fn queued(request: &Request, id: Uuid) -> Response {
+    match visit(request) {
+        Some(page) => page.flash("job", id).back().into_response(),
+        None => Json(json!({ "job": id })).with_status(202),
+    }
+}
+
 pub async fn dispatch(
     Params(id): Params<String>,
     fleet: Inject<Fleet>,
     request: Request,
 ) -> laravel::Result<Response> {
+    let problem = form_errors(&request, "action");
     let Some(form) = body::<JobRequest>(&request) else {
         return Ok(problem(422, "Auftrag ungültig."));
     };
     let mut registry = fleet.live.lock().await;
     let apt = registry.automation.apt;
+    if form.action == "upgrade"
+        && (form.apt.is_some() || visit(&request).is_some())
+        && form.apt != Some(apt)
+    {
+        return Ok(problem(
+            409,
+            "Die APT-Einstellungen haben sich geändert. Prüfe das Update erneut.",
+        ));
+    }
     let Some(target) = registry.targets.get_mut(&id) else {
         return Ok(problem(404, "Zielsystem nicht gefunden."));
     };
@@ -611,7 +643,7 @@ pub async fn dispatch(
         return Ok(problem(409, "Auftrag nicht gesendet. Verbindung prüfen."));
     }
     registry.revision = Uuid::new_v4();
-    Ok(Json(json!({ "job": id })).with_status(202))
+    Ok(queued(&request, id))
 }
 
 pub async fn deploy(
@@ -619,6 +651,7 @@ pub async fn deploy(
     fleet: Inject<Fleet>,
     request: Request,
 ) -> Response {
+    let problem = form_errors(&request, "project");
     let Some(stack) = body::<Stack>(&request).filter(Stack::valid) else {
         return problem(
             422,
@@ -640,7 +673,7 @@ pub async fn deploy(
         return problem(409, "Agent belegt oder nicht erreichbar.");
     }
     registry.revision = Uuid::new_v4();
-    Json(json!({ "job": id })).with_status(202)
+    queued(&request, id)
 }
 
 #[derive(Deserialize)]
@@ -684,7 +717,12 @@ pub async fn search(
     }
 }
 
-pub async fn remove(Params(id): Params<String>, fleet: Inject<Fleet>) -> laravel::Result<Response> {
+pub async fn remove(
+    Params(id): Params<String>,
+    fleet: Inject<Fleet>,
+    request: Request,
+) -> laravel::Result<Response> {
+    let problem = form_errors(&request, "action");
     let mut registry = fleet.live.lock().await;
     let Some(target) = registry.targets.get(&id) else {
         return Ok(problem(404, "Zielsystem nicht gefunden."));
@@ -708,6 +746,11 @@ pub async fn remove(Params(id): Params<String>, fleet: Inject<Fleet>) -> laravel
     registry.automation = automation;
     registry.targets.remove(&id);
     registry.revision = Uuid::new_v4();
+    registry.config_revision = registry.revision;
+    if let Some(page) = visit(&request) {
+        page.flash("notice", "System entfernt.");
+        return Ok(Redirect::to("/").into_response());
+    }
     Ok(Json(json!({ "removed": id })).into_response())
 }
 
@@ -727,6 +770,10 @@ struct Run {
 }
 
 pub async fn history() -> laravel::Result<Json<Value>> {
+    Ok(Json(json!({ "runs": runs().await? })))
+}
+
+pub async fn runs() -> laravel::Result<Vec<Value>> {
     let cutoff = now() - RETENTION;
     let runs = db::query!("SELECT target, recorded, outcome FROM runs WHERE recorded >= {cutoff} ORDER BY recorded DESC")
         .select_as::<Run>().await?;
@@ -735,7 +782,7 @@ pub async fn history() -> laravel::Result<Json<Value>> {
         let outcome: Value = serde_json::from_str(&row.outcome).context("Corrupt job history")?;
         items.push(json!({ "target": row.target, "recorded": row.recorded, "outcome": outcome }));
     }
-    Ok(Json(json!({ "runs": items })))
+    Ok(items)
 }
 
 #[cfg(test)]

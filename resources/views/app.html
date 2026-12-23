@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="de">
+    <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#07090a">
+        <link rel="icon" type="image/svg+xml" href="/mark.svg">
+        {{ vite_react_refresh() }}
+        {{ vite("resources/js/app.tsx", "resources/js/pages/" ~ page.component ~ ".tsx") }}
+        {{ inertia_head }}
+    </head>
+    <body>
+        {{ inertia }}
+        <noscript>Aktiviere JavaScript, um den Updater zu öffnen.</noscript>
+    </body>
+</html>

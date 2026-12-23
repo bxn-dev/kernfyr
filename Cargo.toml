@@ -3,7 +3,7 @@ members = ["agent", "link"]
 resolver = "3"
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.99"
 publish = false
@@ -30,7 +30,7 @@ name = "app"
 [dependencies]
 anyhow.workspace = true
 jiff = { version = "1.1", features = ["tzdb-bundle-always"] }
-laravel-rust = { version = "0.5", default-features = false, features = ["database-sqlite"] }
+laravel-rust = { version = "0.5", features = ["database-sqlite"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

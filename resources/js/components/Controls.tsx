@@ -1,0 +1,130 @@
+import { createContext, useContext, useEffect, useId, useRef, type ReactNode } from 'react';
+import { Icon, type SymbolName } from './Icon';
+
+export function Brand() {
+    return (
+        <span className="brand">
+            <img src="/mark.svg" alt="" width="31" height="31" />
+            Updater
+        </span>
+    );
+}
+
+export function Empty({ icon, title, children }: { icon: SymbolName; title: string; children?: ReactNode }) {
+    return (
+        <div className="empty">
+            <Icon icon={icon} size={29} />
+            <h3>{title}</h3>
+            {children}
+        </div>
+    );
+}
+
+export function Search({
+    label,
+    value,
+    onChange,
+}: {
+    label: string;
+    value: string;
+    onChange: (value: string) => void;
+}) {
+    return (
+        <label className="search">
+            <Icon icon="search" />
+            <input
+                type="search"
+                value={value}
+                onChange={(e) => onChange(e.target.value)}
+                aria-label={label}
+                placeholder={label}
+            />
+        </label>
+    );
+}
+
+export function ErrorMessage({ children }: { children?: ReactNode }) {
+    return children ? (
+        <p role="alert" className="notice err">
+            {children}
+        </p>
+    ) : null;
+}
+
+export const ConnectionIssue = createContext('');
+export const WaitingForAgent = createContext<(waiting: boolean) => void>(() => {});
+
+// Keep the selection in its own scroll region without shifting the whole page.
+export function revealSelection(view: HTMLElement) {
+    const node = view.querySelector('[aria-current]');
+    if (!node) return;
+    const rect = node.getBoundingClientRect();
+    const box = view.getBoundingClientRect();
+    if (rect.left < box.left || rect.right > box.right)
+        view.scrollLeft += rect.left + rect.width / 2 - (box.left + box.width / 2);
+    if (rect.top < box.top || rect.bottom > box.bottom)
+        view.scrollTop += rect.top + rect.height / 2 - (box.top + box.height / 2);
+}
+
+export function ConnectionWarning() {
+    const issue = useContext(ConnectionIssue);
+    return issue ? (
+        <div className="connection" role="alert">
+            <Icon icon="warning" />
+            <span>{issue}</span>
+            <button type="button" onClick={() => location.reload()}>
+                Neu laden
+            </button>
+        </div>
+    ) : null;
+}
+
+export function Dialog({ title, children, close }: { title: string; children: ReactNode; close: () => void }) {
+    const label = useId();
+    const ref = useRef<HTMLDialogElement>(null);
+    useEffect(() => {
+        const dialog = ref.current!;
+        dialog.showModal();
+        return () => dialog.close();
+    }, []);
+
+    return (
+        <dialog ref={ref} aria-labelledby={label} onCancel={close}>
+            <div className="dialog-head">
+                <h2 id={label}>{title}</h2>
+                <button className="plain square" type="button" aria-label="Schließen" onClick={close}>
+                    <Icon icon="cross" size={22} />
+                </button>
+            </div>
+            <div className="dialog-body">
+                <ConnectionWarning />
+                {children}
+            </div>
+        </dialog>
+    );
+}
+
+export function Actions({
+    cancel,
+    label,
+    disabled,
+    danger,
+    back,
+}: {
+    cancel: () => void;
+    label: string;
+    disabled?: boolean;
+    danger?: boolean;
+    back?: boolean;
+}) {
+    return (
+        <div className="actions">
+            <button type="button" onClick={cancel}>
+                {back ? 'Zurück' : 'Abbrechen'}
+            </button>
+            <button className={danger ? 'danger' : 'primary'} type="submit" disabled={disabled}>
+                {label}
+            </button>
+        </div>
+    );
+}

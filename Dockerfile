@@ -1,3 +1,12 @@
+FROM node:24-bookworm-slim AS assets
+WORKDIR /build
+COPY .npmrc package.json package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci
+COPY vite.config.ts tsconfig.json ./
+COPY resources/ resources/
+COPY public/ public/
+RUN npm run types:check && npm run build
+
 FROM rust:1-bookworm AS build
 WORKDIR /build
 # Build the guest agents here, without emulating the guests or putting a
@@ -15,11 +24,10 @@ RUN set -eu; \
         "gcc-$triplet" "libc6-dev-$other-cross" "libssl-dev:$other" \
         gcc-arm-linux-gnueabihf libc6-dev-armhf-cross libssl-dev:armhf; \
     rustup target add "$target" arm-unknown-linux-gnueabihf
-COPY Cargo.toml Cargo.lock ./
+COPY Cargo.toml Cargo.lock build.rs ./
 COPY agent/ agent/
 COPY link/ link/
 COPY src/ src/
-COPY resources/ resources/
 COPY database/ database/
 COPY docker/build.sh docker/build.sh
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
@@ -33,7 +41,8 @@ RUN apt-get update --error-on=any && \
     install -d -o 10001 -g 10001 -m 700 /app/storage
 WORKDIR /app
 COPY --from=build /out/ ./
-COPY public/ public/
+COPY --from=assets /build/public/ public/
+COPY resources/views/ resources/views/
 COPY --chmod=755 docker/entrypoint.sh /usr/local/bin/updater
 ENV APP_NAME=Updater APP_ENV=production APP_DEBUG=false \
     SERVER_HOST=0.0.0.0 SERVER_PORT=8000 LOG_CHANNEL=stderr \
