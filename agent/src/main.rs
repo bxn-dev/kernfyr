@@ -1,3 +1,4 @@
+mod compose;
 mod packages;
 
 use std::env;
@@ -12,8 +13,8 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::timeout;
 use updater_link::{
-    Action, Channel, Command, Event, Identity, Job, Outcome, Package, Pin, Progress, Report,
-    ResultCode, State, now,
+    Action, Channel, Command, Event, Identity, ImageChange, Job, Outcome, Package, Pin, Progress,
+    Report, ResultCode, State, now,
 };
 use uuid::Uuid;
 
@@ -74,7 +75,10 @@ fn reboot_required() -> bool {
 
 fn recover(state: &mut State) {
     if let Some(progress) = state.running.take() {
-        state.plan = None;
+        match progress.job.action {
+            Action::Scan | Action::Upgrade { .. } => state.plan = None,
+            _ => state.compose = None,
+        }
         state.pending_ack = true;
         state.last = Some(Outcome {
             detail: format!(
@@ -85,6 +89,7 @@ fn recover(state: &mut State) {
             finished: now(),
             result: ResultCode::Unknown,
             changes: Vec::new(),
+            images: Vec::new(),
         });
     }
 }
@@ -101,6 +106,7 @@ async fn serve(bind: &str, pin: Pin) -> Result<()> {
         os: packages::release_info("PRETTY_NAME")?,
         arch: env::consts::ARCH.to_owned(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
+        compose_supported: true,
         reboot_required: reboot_required(),
         state,
     };
@@ -191,11 +197,16 @@ fn accepts(state: &State, job: &Job) -> bool {
             .as_ref()
             .is_some_and(|r| r.progress.job.id == job.id)
         && match job.action {
-            Action::Scan => true,
+            Action::Scan | Action::ComposeScan => true,
             Action::Upgrade { plan } => state
                 .plan
                 .as_ref()
                 .is_some_and(|p| p.id == plan && !p.packages.updates.is_empty()),
+            Action::ComposeUpdate { plan } | Action::ComposeMajor { plan } => state
+                .compose
+                .as_ref()
+                .and_then(|p| p.proposal(plan, matches!(job.action, Action::ComposeMajor { .. })))
+                .is_some(),
         }
 }
 
@@ -260,11 +271,21 @@ impl Worker {
         self.report.state.running = Some(Progress {
             job,
             started: now(),
-            step: "Paketquellen aktualisieren".to_owned(),
+            step: match job.action {
+                Action::Scan | Action::Upgrade { .. } => "Paketquellen aktualisieren",
+                Action::ComposeScan => "Compose-Projekte erkennen",
+                _ => "Compose-Projekt erneut prüfen",
+            }
+            .to_owned(),
         });
         self.publish()?;
         let mut changes = Vec::new();
-        let (result, detail) = match self.perform(job.action, &mut changes).await {
+        let mut images = Vec::new();
+        let result = match job.action {
+            Action::Scan | Action::Upgrade { .. } => self.packages(job.action, &mut changes).await,
+            _ => self.compose(job.action, &mut images).await,
+        };
+        let (result, detail) = match result {
             Ok(detail) => (ResultCode::Success, detail),
             Err(error) => {
                 tracing::warn!(id = %job.id, %error, "job.failed");
@@ -279,12 +300,47 @@ impl Worker {
             result,
             detail,
             changes,
+            images,
         });
         state.pending_ack = true;
         self.publish()
     }
 
-    async fn perform(&mut self, action: Action, changes: &mut Vec<Package>) -> Result<String> {
+    async fn compose(&mut self, action: Action, images: &mut Vec<ImageChange>) -> Result<String> {
+        let previous = self.report.state.compose.take();
+        if let Action::ComposeUpdate { plan } | Action::ComposeMajor { plan } = action {
+            let (project, update) = previous
+                .as_ref()
+                .and_then(|p| p.proposal(plan, matches!(action, Action::ComposeMajor { .. })))
+                .context("Keine passende Freigabe. Docker erneut prüfen.")?;
+            compose::apply(project, update, |s| self.step(s))
+                .await
+                .map_err(|error| anyhow::anyhow!("{}: {error}", project.name))?;
+            images.clone_from(&update.changes);
+            self.step("Docker-Stand aktualisieren")?;
+        }
+        let current = compose::scan(|s| self.step(s)).await.map_err(|error| {
+            if images.is_empty() {
+                error
+            } else {
+                anyhow::anyhow!(
+                    "Update installiert und geprüft. Erneute Docker-Prüfung fehlgeschlagen: {error}"
+                )
+            }
+        })?;
+        let detail = if images.is_empty() {
+            compose::summary(&current)
+        } else {
+            match images.len() {
+                1 => "1 Dienst aktualisiert und gestartet.".to_owned(),
+                n => format!("{n} Dienste aktualisiert und gestartet."),
+            }
+        };
+        self.report.state.compose = Some(current);
+        Ok(detail)
+    }
+
+    async fn packages(&mut self, action: Action, changes: &mut Vec<Package>) -> Result<String> {
         let approved = self.report.state.plan.take();
         packages::refresh().await?;
         self.step("Updates und Abhängigkeiten prüfen")?;
@@ -324,6 +380,70 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use updater_link::{ComposePlan, ComposeProject, ComposeUpdate};
+
+    #[test]
+    fn reports_and_pending_outcomes_from_v01_still_load() -> Result<()> {
+        let report: Report = serde_json::from_str(
+            r#"{
+                "hostname":"lab", "os":"Debian", "arch":"x86_64", "version":"0.1.0",
+                "reboot_required":false,
+                "state":{"plan":null,"running":null,"pending_ack":true,"last":{
+                    "progress":{"job":{"id":"3ab7589d-b7a4-4a2d-ba3b-75abe9980db6","action":{"kind":"scan"}},
+                                "started":1,"step":"Prüfen"},
+                    "finished":2,"result":"success","detail":"Fertig","changes":[]
+                }}
+            }"#,
+        )?;
+        assert!(!report.compose_supported);
+        assert!(report.state.compose.is_none());
+        assert!(report.state.pending_ack);
+        assert!(report.state.last.unwrap().images.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn major_approval_is_specific_to_the_proposal_and_expires_on_interruption() {
+        let plan = Uuid::new_v4();
+        let mut state = State {
+            compose: Some(ComposePlan {
+                checked: 1,
+                projects: vec![ComposeProject {
+                    name: "test".into(),
+                    basis: "test".into(),
+                    services: vec![],
+                    updates: vec![ComposeUpdate {
+                        id: plan,
+                        major: true,
+                        changes: vec![],
+                    }],
+                }],
+            }),
+            ..State::default()
+        };
+        let job = |action| Job {
+            id: Uuid::new_v4(),
+            action,
+        };
+        assert!(!accepts(&state, &job(Action::ComposeUpdate { plan })));
+        assert!(!accepts(
+            &state,
+            &job(Action::ComposeMajor {
+                plan: Uuid::new_v4()
+            })
+        ));
+        let approved = job(Action::ComposeMajor { plan });
+        assert!(accepts(&state, &approved));
+        state.running = Some(Progress {
+            job: approved,
+            started: 2,
+            step: "Start".into(),
+        });
+        recover(&mut state);
+        state.pending_ack = false;
+        assert!(!accepts(&state, &job(approved.action)));
+        assert!(accepts(&state, &job(Action::ComposeScan)));
+    }
 
     #[test]
     fn interrupted_jobs_are_not_repeated_or_mistaken_for_success() {

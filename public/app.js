@@ -1,5 +1,5 @@
 import { dashboard, route, shell } from './dashboard.js';
-import { confirmRemoval, confirmUpdate, credentials, enrollment, install, loopback } from './forms.js';
+import { confirmCompose, confirmRemoval, confirmUpdate, credentials, enrollment, install, loopback } from './forms.js';
 import { busy, escape, icon } from './ui.js';
 
 const app = document.querySelector('#app');
@@ -157,7 +157,7 @@ function render(navigation = false) {
         const next = Array.from(view.querySelectorAll('button, a, input, select, summary')).find(el =>
             (active.id && el.id === active.id) ||
             (active.href && el.href === active.href) ||
-            (active.dataset.action && el.dataset.action === active.dataset.action) ||
+            (active.dataset.action && el.dataset.action === active.dataset.action && el.dataset.plan === active.dataset.plan) ||
             (active.parentElement?.dataset.job && el.parentElement?.dataset.job === active.parentElement.dataset.job));
         next?.focus({preventScroll: true});
         if (cursor) next?.setSelectionRange(...cursor);
@@ -165,7 +165,7 @@ function render(navigation = false) {
 }
 
 function show(content) {
-    if (!dialog.open) originButton = document.activeElement.dataset.action;
+    if (!dialog.open) originButton = document.activeElement.dataset;
     dialog.innerHTML = content;
     if (!dialog.open) dialog.showModal();
     dialog.scrollTop = 0;
@@ -175,7 +175,8 @@ function show(content) {
 
 function close() {
     dialog.close();
-    const previous = Array.from(app.querySelectorAll('[data-action]')).find(el => el.dataset.action === originButton);
+    const previous = Array.from(app.querySelectorAll('[data-action]')).find(el =>
+        el.dataset.action === originButton?.action && el.dataset.plan === originButton.plan);
     previous?.focus({preventScroll: true});
 }
 
@@ -236,9 +237,12 @@ async function action(button) {
         case 'close': return close();
         case 'remove': return show(confirmRemoval(target));
         case 'upgrade': return show(confirmUpdate(target));
+        case 'compose_update':
+        case 'compose_major': return show(confirmCompose(target, button.dataset.plan));
+        case 'compose_scan':
         case 'scan':
-            await api(`targets/${target.id}/jobs`, 'POST', {action: 'scan'});
-            notify('Paketprüfung angefordert.');
+            await api(`targets/${target.id}/jobs`, 'POST', {action: button.dataset.action});
+            notify(button.dataset.action === 'scan' ? 'Paketprüfung angefordert.' : 'Docker-Prüfung angefordert.');
             return refresh();
     }
 }
@@ -246,7 +250,7 @@ async function action(button) {
 document.addEventListener('click', async event => {
     const button = event.target.closest('button[data-action]');
     if (!button || button.disabled) return;
-    const wait = ['logout', 'scan', 'refresh'].includes(button.dataset.action);
+    const wait = ['logout', 'scan', 'compose_scan', 'refresh'].includes(button.dataset.action);
     if (wait) button.disabled = true;
     try {
         await action(button);
@@ -279,7 +283,9 @@ async function submit(form, values) {
             return navigate(`#/system/${id}`);
         }
         case 'upgrade':
-            await api(`targets/${form.dataset.id}/jobs`, 'POST', {action: 'upgrade', plan: form.dataset.plan});
+        case 'compose_update':
+        case 'compose_major':
+            await api(`targets/${form.dataset.id}/jobs`, 'POST', {action: form.id, plan: form.dataset.plan});
             close();
             notify('Update angefordert.');
             return refresh();

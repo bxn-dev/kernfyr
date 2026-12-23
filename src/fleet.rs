@@ -448,6 +448,35 @@ pub async fn dispatch(
             };
             Action::Upgrade { plan: plan.id }
         }
+        "compose_scan" | "compose_update" | "compose_major" if !target.report.compose_supported => {
+            return Ok(problem(
+                409,
+                "Aktualisiere zuerst den Agenten auf dem Gast.",
+            ));
+        }
+        "compose_scan" => Action::ComposeScan,
+        "compose_update" | "compose_major" => {
+            let major = form.action == "compose_major";
+            let proposal = form.plan.as_deref().and_then(|id| {
+                target
+                    .report
+                    .state
+                    .compose
+                    .as_ref()?
+                    .proposal(id.parse().ok()?, major)
+            });
+            let Some((_, update)) = proposal else {
+                return Ok(problem(
+                    409,
+                    "Docker-Prüfung nicht mehr aktuell oder falsche Freigabe. Prüfe das Projekt erneut.",
+                ));
+            };
+            if major {
+                Action::ComposeMajor { plan: update.id }
+            } else {
+                Action::ComposeUpdate { plan: update.id }
+            }
+        }
         _ => return Ok(problem(422, "Unbekannte Aktion.")),
     };
     let job = Job {

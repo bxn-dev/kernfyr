@@ -1,4 +1,5 @@
 import { address, brand, escape, icon, name, notice, packageList, packages, stamp } from './ui.js';
+import { imageChanges, services } from './compose.js';
 
 const error = '<p class="form-error" role="alert"></p>';
 
@@ -98,6 +99,25 @@ export function confirmUpdate(t) {
         ${notice('Dienste können während des Updates neu starten.')}
         <div class="review" tabindex="0">${packageList(items)}</div>
         ${footer(`${packages(items.length)} installieren`)}
+    </form>`);
+}
+
+export function confirmCompose(t, id) {
+    const plan = t.report.state.compose;
+    const update = plan.projects.flatMap(p => p.updates).find(u => u.id === id);
+    const {major, changes} = update;
+    const title = major ? 'Major-Update freigeben' : 'Docker-Update freigeben';
+    const movable = changes.some(c => !c.source);
+    const edits = changes.some(c => c.source);
+    return frame(title, `<form class="compose-approval" id="${major ? 'compose_major' : 'compose_update'}" data-id="${t.id}" data-plan="${id}">
+        <div class="proposal" tabindex="0" role="region" aria-label="Geplante Änderungen">
+            <p><b>${name(t)} · ${escape(changes[0].project)}</b><br>${services(changes.length)} · Geprüft: ${stamp(plan.checked)}</p>
+            <p>Der Agent lädt die Images${edits ? ', passt die angegebenen Dateien an' : ''} und erstellt nur die aufgeführten Dienste neu. Kurze Ausfälle sind möglich. Es gibt kein automatisches Rollback.</p>
+            ${major ? notice('Eine neue Hauptversion kann Daten oder Konfigurationen ändern. Prüfe vorab die Migrationshinweise und dein Backup.') : ''}
+            ${movable ? notice('Gleichbleibende Tags wie „latest“ können auch neue Hauptversionen enthalten.') : ''}
+            ${imageChanges(changes)}
+        </div>
+        ${footer(major ? 'Major-Update starten' : 'Update starten', 'close', major)}
     </form>`);
 }
 

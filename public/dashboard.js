@@ -1,4 +1,5 @@
 import { address, brand, busy, escape, icon, name, notice, packageList, packages, stamp, updates } from './ui.js';
+import { composeView, dockerUpdates, imageChanges } from './compose.js';
 
 export function shell() {
     return `<header><div class="wrap topbar">
@@ -74,7 +75,7 @@ function metrics({targets, runs}) {
             </svg>
         </div>
         <div class="stat">
-            <div><h2>Installierbar</h2><strong>${missing === targets.length ? '–' : open.length}</strong>
+            <div><h2>APT-Updates</h2><strong>${missing === targets.length ? '–' : open.length}</strong>
             <p>${missing ? `${missing} ungeprüft` : affected ? `Auf ${affected} ${affected === 1 ? 'System' : 'Systemen'}` : 'Letzter Prüfstand'}</p></div>
             <div class="distribution">
                 ${distribution('shield', 'Sicherheitsupdates', security)}
@@ -85,22 +86,25 @@ function metrics({targets, runs}) {
     </section>`;
 }
 
-function targetList({targets, search}, active) {
+function targetList({targets, search}, active, tab) {
     return `<aside class="systems panel" aria-label="Zielsysteme">
         <h2>Zielsysteme <span class="count">${targets.length}</span></h2>
         <label class="search-field">${icon('search')}<input id="search" type="search" value="${escape(search)}" aria-label="System suchen" placeholder="Name oder Adresse"></label>
         <div class="list">${targets.map(t => {
-            const count = updates(t).length;
-            const {plan, last} = t.report.state;
+            const apt = updates(t).length, docker = dockerUpdates(t);
+            const count = apt + docker;
+            const label = `${apt} APT-Update${apt === 1 ? '' : 's'} · ${docker} Docker-Dienst${docker === 1 ? '' : 'e'} mit Updates`;
+            const {plan, compose, last} = t.report.state;
             const attention = t.report.reboot_required || !plan || plan.packages.held.length ||
-                plan.packages.kept.length || (last && last.result !== 'success');
+                plan.packages.kept.length || (last && last.result !== 'success') ||
+                compose?.projects.some(p => p.services.some(s => s.note));
             const text = `${t.label} ${t.report.hostname} ${t.host}`.toLocaleLowerCase();
-            return `<a class="target" href="#/system/${t.id}" data-search="${escape(text)}" ${t === active ? 'aria-current="true"' : ''}>
+            return `<a class="target" href="#/system/${t.id}${tab === 'docker' ? '/docker' : ''}" data-search="${escape(text)}" ${t === active ? 'aria-current="true"' : ''}>
                 <span class="machine ${t.online ? 'online' : ''}">${icon('server', 20)}<i></i></span>
                 <span class="target-name"><b>${name(t)}</b><code>${escape(t.host)}</code></span>
                 <span class="sr">${t.online ? 'Online' : 'Offline'}</span>
                 ${t.online && busy(t) ? `<span class="spinning" aria-label="Beschäftigt">${icon('scan')}</span>` :
-                    count ? `<span class="count pending" aria-label="${packages(count)} offen">${count}</span>` :
+                    count ? `<span class="count pending" title="${label}"><span aria-hidden="true">${count}</span><span class="sr">${label}</span></span>` :
                     attention ? `${icon('warning')}<span class="sr">Hinweis prüfen</span>` :
                     `${icon('check')}<span class="sr">Keine offenen Updates</span>`}
             </a>`;
@@ -127,7 +131,7 @@ function status(t) {
 
 function packageView(t) {
     const {plan, last} = t.report.state;
-    if (!plan) return busy(t) || last ? '' : '<p class="empty">Noch keine Paketprüfung.</p>';
+    if (!plan) return busy(t) || last?.result === 'error' ? '' : '<p class="empty">Keine aktuelle Paketprüfung. Wähle „Neu prüfen“.</p>';
     const {updates: items, held, kept} = plan.packages;
     const excluded = [
         ['Gehalten', held], ['Von APT zurückgestellt', kept],
@@ -156,40 +160,45 @@ function connectionView(t) {
 function targetDetail(t, {runs}, view) {
     const count = updates(t).length;
     const disabled = busy(t) || !t.online ? 'disabled' : '';
-    const tabs = [['pakete', 'Pakete'], ['laeufe', 'Läufe'], ['agent', 'Agent']];
+    const docker = dockerUpdates(t);
+    const tabs = [['pakete', 'Pakete'], ['docker', 'Docker'], ['laeufe', 'Läufe'], ['agent', 'Agent']];
     const path = `#/system/${t.id}`;
     return `<section class="detail panel" aria-label="Systemdetails">
         <div class="detail-bar">
             <div class="identity"><div><h2>${name(t)}</h2><span class="state ${t.online ? 'online' : ''}">${t.online ? 'Online' : 'Offline'}</span></div>
                 <p>${escape(t.report.os)} <span>·</span> <code>${escape(t.report.arch)}</code></p></div>
-            <div class="actions">
+            ${view === 'pakete' ? `<div class="actions">
                 <button data-action="scan" ${disabled}>${icon('scan')} Neu prüfen</button>
                 ${count ? `<button class="primary" data-action="upgrade" ${disabled}>${icon('update')} Aktualisieren</button>` : ''}
-            </div>
+            </div>` : view === 'docker' && t.report.compose_supported ? `<div class="actions">
+                <button data-action="compose_scan" ${disabled}>${icon('scan')} Docker prüfen</button>
+            </div>` : ''}
         </div>
         ${status(t)}
         <nav class="tabs" aria-label="Systemdetails">${tabs.map(([key, title]) =>
-            `<a href="${path}/${key}" ${key === view ? 'aria-current="page"' : ''}>${title}</a>`).join('')}</nav>
-        ${view === 'agent' ? connectionView(t) : view === 'laeufe'
+            `<a href="${path}/${key}" ${key === view ? 'aria-current="page"' : ''}>${title}${key === 'docker' && docker ? `<span class="count pending">${docker}<span class="sr"> mit Updates</span></span>` : ''}</a>`).join('')}</nav>
+        ${view === 'docker' ? composeView(t, disabled) : view === 'agent' ? connectionView(t) : view === 'laeufe'
             ? runList(runs.filter(r => r.target === t.id), [t]) : packageView(t)}
     </section>`;
 }
 
 const results = {success: 'Erfolgreich', error: 'Fehler', unknown: 'Unklar'};
+const actions = {scan: 'Paketprüfung', upgrade: 'Paketupdate', compose_scan: 'Docker-Prüfung',
+    compose_update: 'Docker-Update', compose_major: 'Docker-Major-Update'};
 
 function runList(runs, targets, all = false) {
     if (!runs.length) return `<div class="empty">${icon('history', 28)}<h3>Noch keine Läufe</h3><p>Hier erscheinen abgeschlossene Prüfungen und Updates.</p></div>`;
     const byId = new Map(targets.map(t => [t.id, t]));
     return `<div class="runs">${runs.map(({target, outcome}) => {
         const t = byId.get(target);
-        const {progress, finished, changes, result, detail} = outcome;
+        const {progress, finished, changes, images = [], result, detail} = outcome;
         const seconds = Math.max(0, finished - progress.started);
         return `<details data-job="${progress.job.id}">
             <summary><span class="result ${result}">${icon(result === 'success' ? 'check' : 'warning', 16)}${results[result]}</span>
-                <b>${all && t ? `${name(t)} · ` : ''}${progress.job.action.kind === 'scan' ? 'Paketprüfung' : 'Update'}</b>
+                <b>${all && t ? `${name(t)} · ` : ''}${actions[progress.job.action.kind]}${images.length ? ` · ${escape(images[0].project)}` : ''}</b>
                 <span class="duration">${seconds ? `${seconds} s` : '&lt; 1 s'}</span>${stamp(finished)}${icon('chevron', 16)}
             </summary>
-            <div class="run-body"><p>${escape(detail)}</p>${changes.length ? packageList(changes) : ''}</div>
+            <div class="run-body"><p>${escape(detail)}</p>${changes.length ? packageList(changes) : imageChanges(images)}</div>
         </details>`;
     }).join('')}</div>`;
 }
@@ -201,7 +210,7 @@ export function route(targets) {
         history: page === 'verlauf',
         detail: page === 'system' && !!chosen,
         target: chosen ?? targets[0],
-        tab: ['laeufe', 'agent'].includes(tab) ? tab : 'pakete',
+        tab: ['docker', 'laeufe', 'agent'].includes(tab) ? tab : 'pakete',
     };
 }
 
@@ -232,6 +241,6 @@ export function dashboard(data) {
         </div>
         ${metrics(data)}
         <a href="#/" class="mobile-back">${icon('back')} Alle Zielsysteme</a>
-        <div class="workspace">${targetList(data, target)}${targetDetail(target, data, tab)}</div>
+        <div class="workspace">${targetList(data, target, tab)}${targetDetail(target, data, tab)}</div>
     </div>`;
 }

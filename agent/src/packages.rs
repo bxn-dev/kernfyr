@@ -95,7 +95,7 @@ pub async fn refresh() -> Result<()> {
         command("apt-get").args([
             "indextargets",
             "--format",
-            "$(IDENTIFIER)|$(RELEASE)|$(CODENAME)",
+            "$(IDENTIFIER)|$(RELEASE)|$(CODENAME)|$(SITE)|$(ORIGIN)|$(SUITE)",
         ]),
         "Paketquellen nicht lesbar.",
     )
@@ -109,7 +109,20 @@ fn check_sources(indexes: &str, codename: &str) -> Result<()> {
     let mut found = false;
     for line in indexes.lines().filter_map(|l| l.strip_prefix("Packages|")) {
         // RELEASE is the configured source, not SUITE (e.g. "oldstable").
-        let (release, name) = line.split_once('|').context(INVALID)?;
+        let mut fields = line.splitn(3, '|');
+        let release = fields.next().context(INVALID)?;
+        let name = fields.next().context(INVALID)?;
+        // Docker CE publishes Suite but no Codename. Keep the exception
+        // specific to Docker's Debian archive and this guest's fixed release.
+        if release == codename
+            && name == "$(CODENAME)"
+            && fields.next().is_some_and(|source| {
+                source.strip_prefix("https://download.docker.com/linux/debian|Docker|")
+                    == Some(codename)
+            })
+        {
+            continue;
+        }
         let allowed = |s: &str| {
             matches!(
                 s.strip_prefix(codename),
@@ -376,5 +389,21 @@ dep - - none < 1.2 all foreign **CONFIGURE**\n";
             assert!(check_sources(&format!("{base}\nPackages|{extra}"), "bookworm").is_err());
         }
         assert!(check_sources("", "bookworm").is_err());
+    }
+
+    #[test]
+    fn docker_archive_requires_matching_site_release_suite_and_a_debian_source() {
+        let debian = "Packages|bookworm|bookworm|https://deb.debian.org/debian|Debian|oldstable";
+        let docker = "Packages|bookworm|$(CODENAME)|https://download.docker.com/linux/debian|Docker|bookworm";
+        check_sources(&format!("{debian}\n{docker}"), "bookworm").unwrap();
+        assert!(check_sources(docker, "bookworm").is_err());
+        for invalid in [
+            docker.replace("download.docker.com", "example.org"),
+            docker.replacen("bookworm", "stable", 1),
+            docker.replace("Docker|bookworm", "Docker|trixie"),
+            docker.replace("Docker", "Other"),
+        ] {
+            assert!(check_sources(&format!("{debian}\n{invalid}"), "bookworm").is_err());
+        }
     }
 }

@@ -313,7 +313,7 @@ nav a[aria-current]::after {
 .state::before { content: ""; background: currentColor; box-shadow: none }
 .online.state { color: var(--accent) }
 .actions, .files, .dialog-foot { display: flex; flex-wrap: wrap; gap: 10px }
-.tabs { border-bottom: 1px solid var(--line); margin: 14px 0 22px }
+.tabs { border-bottom: 1px solid var(--line); margin: 14px 0 22px; flex-wrap: wrap }
 .tabs a { min-height: 48px }
 .tabs a[aria-current] { color: var(--accent) }
 .checked { margin-bottom: 14px; color: var(--muted); gap: 4px 12px; font-size: var(--small) }
@@ -356,6 +356,42 @@ nav a[aria-current]::after {
 dt { color: var(--muted) }
 dd { color: var(--dim) }
 .detail .danger { margin-left: -8px }
+
+/* Docker Compose */
+.compose-empty p { max-width: 46ch }
+.compose-empty .nodes, .project-head .nodes { color: var(--blue) }
+.docker-stats, .project-head, .service, .major, .image-ref, .image-change {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    font-size: .875rem;
+}
+.docker-stats { gap: 8px 20px; color: var(--dim); margin-bottom: 22px }
+.docker-stats span, .project h3, .service-name, .destination, .major span, .service p, .image-change code {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.docker-stats .update, .destination { color: var(--blue) }
+.docker-stats .pulse, .replicas.online { color: var(--accent) }
+.docker-stats .warning, .service p, .major, .major button { color: var(--amber) }
+.project + .project { margin-top: 20px }
+.project-head, .major, .image-change { justify-content: space-between }
+.project-head { background: var(--layer); border-radius: 8px; padding: 8px 12px; min-height: 50px }
+.project button { min-height: 36px; padding: 7px 12px; font-size: var(--small); white-space: normal }
+.service, .major { margin-inline: 12px; padding-block: 13px }
+.service + .service, .major, .image-change + .image-change { border-top: 1px solid var(--line) }
+.service-name { flex: 1 1 140px; min-width: 0 }
+.replicas { color: var(--muted); font: var(--small) var(--mono) }
+.image-ref { flex: 3 1 300px; color: var(--dim); gap: 4px 10px }
+.service p { width: 100%; font-size: var(--small); align-items: baseline }
+.service p .icon { align-self: flex-start; margin-top: 2px }
+.major button { border-color: #725634; background: #30271f }
+.image-change { padding: 12px 0 }
+.image-change > span { font-size: var(--small); color: var(--muted) }
+.image-change code { width: 100%; color: var(--dim) }
+.image-change code:last-child { color: var(--accent) }
 
 /* History and live feedback */
 .run-history h2 { margin-bottom: 14px }
@@ -447,6 +483,11 @@ dialog p + p, dialog label + p, .command + p { margin-top: 12px }
 .endpoint { display: grid; grid-template-columns: 1fr 94px; gap: 12px }
 .endpoint label { min-width: 0; margin-bottom: 0 }
 .review { max-height: 38vh; margin-top: 18px; overflow-y: auto }
+dialog[open]:has(.compose-approval), .compose-approval { display: flex; flex-direction: column }
+.compose-approval { min-height: 6rem }
+.proposal { overflow-y: auto }
+.proposal .image-change:first-of-type, .proposal .notice + .image-change { margin-top: 12px }
+.compose-approval .dialog-foot { margin-top: 16px }
 
 @media (max-width: 1040px) {
     .wrap { width: calc(100% - 40px) }
@@ -510,7 +551,11 @@ dialog p + p, dialog label + p, .command + p { margin-top: 12px }
     .distribution { width: min(100%, 130px); gap: 10px; padding-block: 3px }
     .actions { width: 100%; gap: 8px }
     .actions button { flex: auto }
-    .tabs { margin-top: 10px; margin-bottom: 18px }
+    .tabs { margin-top: 10px; margin-bottom: 18px; gap: 0 15px }
+    .tabs a { gap: 4px }
+    .service, .major { margin-inline: 4px; gap: 4px }
+    .project-head { padding: 10px }
+    .project button { min-height: 42px }
     .packages, .packages tbody { display: block }
     .packages thead { position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden; white-space: nowrap }
     .packages tbody tr { display: grid; grid-template-columns: 1fr; row-gap: 3px; padding: 14px 0; border-top: 1px solid var(--line) }
@@ -540,6 +585,9 @@ dialog p + p, dialog label + p, .command + p { margin-top: 12px }
     .endpoint { grid-template-columns: 1fr }
     .endpoint label + label { margin-top: 0 }
     .dialog-foot button { flex: auto }
+    .tabs { justify-content: space-between; gap: 0 6px }
+    .tabs a { font-size: var(--small) }
+    .tabs .count { min-width: 18px; padding-inline: 4px }
 }
 @media (prefers-reduced-motion: no-preference) {
     button, a, .chevron { transition: background-color .14s, color .14s, border-color .14s, transform .14s }
