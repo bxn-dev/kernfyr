@@ -160,7 +160,8 @@ function select(nextHost, nextArea) {
 }
 
 function showDesign() {
-    const active = designs.find((link) => link.hash === location.hash) ?? designs[0];
+    const active =
+        designs.find((link) => link.hash === location.hash) ?? document.querySelector('nav a[href="#wurzelstrom"]');
     for (const link of designs) {
         if (link === active) link.setAttribute('aria-current', 'page');
         else link.removeAttribute('aria-current');

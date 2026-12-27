@@ -15,7 +15,6 @@ window.createTree = function (design, stacked) {
     const tau = Math.PI * 2;
     const fire = '#ff5325';
     const gold = '#ffb061';
-    const ice = '#add8dd';
     const energy = design === 'eisrune' ? '#168aff' : fire;
     const spark = design === 'eisrune' ? '#93faff' : '#ffde8a';
     const layers = [];
@@ -88,15 +87,25 @@ window.createTree = function (design, stacked) {
         };
     }
 
-    // Follow the same mirrored paths as the cables. Only the ice rune has sharp corners.
-    function sample(path) {
+    // The light and the root fibres share the same evenly spaced samples.
+    const guides = new Map();
+    function pathPoints(path) {
+        if (guides.has(path)) return guides.get(path);
         const guide = document.createElementNS('http://www.w3.org/2000/svg', 'path');
         guide.setAttribute('d', path);
         const length = guide.getTotalLength();
-        const steps = Math.ceil(length / (design === 'eisrune' ? 1 : 5));
+        const spacing = design === 'eisrune' ? 1 : 5;
+        const steps = Math.ceil(length / spacing);
+        const points = Array.from({ length: steps + 1 }, (_, i) => guide.getPointAtLength((length * i) / steps));
+        guides.set(path, points);
+        return points;
+    }
+
+    // Follow the same mirrored paths as the cables. Only the ice rune has sharp corners.
+    function sample(path) {
         const matrix = ctx.getTransform();
-        return Array.from({ length: steps + 1 }, (_, i) => {
-            const point = matrix.transformPoint(guide.getPointAtLength((length * i) / steps));
+        return pathPoints(path).map((p) => {
+            const point = matrix.transformPoint(p);
             return { x: (point.x - width / 2) / 2, y: (point.y - 400) / 2 };
         });
     }
@@ -108,7 +117,7 @@ window.createTree = function (design, stacked) {
             if (stacked) ctx.transform(0, direction, 1, 0, 0, 0);
             else ctx.scale(direction, 1);
             // The ring's inner ribbons are drawn after its outer cables.
-            draw(index * 100 - 150, line ? (path) => line.unshift(...sample(path)) : null, direction);
+            draw(index * 100 - 150, line ? (path) => line.unshift(...sample(path)) : null, direction, index);
             ctx.restore();
         }
         for (const side of [-1, 1]) {
@@ -262,126 +271,87 @@ window.createTree = function (design, stacked) {
     }
 
     function wurzelstrom() {
+        // Cubic guides follow the carved channels in the two root illustrations, from the amber out.
+        const roots = [
+            [45, -4, 69, -41, 101, -45, 162, -50, 154, -98, 219, -108, 300, -118, 294, -159, 370, -152],
+            [42, -6, 57, -11, 94, -10, 160, -8, 174, -61, 241, -45, 317, -26, 326, -52, 375, -50],
+            [48, 9, 65, 21, 106, 17, 173, 10, 205, 64, 263, 58, 306, 54, 324, 36, 365, 45],
+            [47, 5, 69, 55, 120, 56, 168, 57, 195, 102, 245, 114, 293, 128, 321, 161, 367, 151],
+            [48, -3, 75, -62, 136, -58, 211, -53, 203, -101, 269, -114, 300, -119, 318, -149, 368, -149],
+            [42, -4, 54, -25, 107, -17, 170, -7, 188, -26, 234, -47, 280, -69, 319, -43, 367, -48],
+            [35, 3, 69, 19, 100, 21, 175, 27, 178, 58, 229, 50, 275, 44, 297, 67, 349, 55],
+            [51, 7, 76, 45, 120, 56, 169, 68, 181, 125, 244, 117, 302, 110, 307, 145, 355, 149],
+        ];
         const streams = [];
-        const rings = [];
-        glow(0, 0, 290, '#51798b', 0.18);
-        stars('#b4c6bc');
-
-        // A horizontal trunk: fine roots on both ends, growth rings around a knot.
-        function root(x, y, angle, length, depth) {
-            const dx = length * Math.cos(angle),
-                dy = length * Math.sin(angle);
-            const curl = spread(length * 0.55);
-            for (let i = -depth; i <= depth; i++) {
-                stroke(
-                    `M${x} ${y + i * 0.7} c${dx * 0.35} ${dy * 0.2 + curl}
-                    ${dx * 0.6} ${dy * 0.9 - curl * 0.4 - i} ${dx} ${dy - i * 0.7}`,
-                    ice,
-                    0.65,
-                    0.21 + random() * 0.28,
-                );
-            }
-            if (depth === 0) return;
-            root(x + dx, y + dy, angle * 0.42 + spread(0.58), length * 0.76, depth - 1);
-            root(x + dx, y + dy, angle + spread(1.2), length * 0.47, depth - 1);
-        }
-
-        for (const side of [-1, 1]) {
-            for (const vertical of [-1, 1]) {
-                ctx.save();
-                if (stacked) ctx.transform(0, side * 0.55, vertical * 1.3, 0, 0, 0);
-                else ctx.scale(side, vertical);
-                for (const [x, y, angle, length] of [
-                    [0, 46, 0.22, 126],
-                    [36, 34, 1, 75],
-                    [85, 24, 0.93, 92],
-                    [136, 35, 0.9, 64],
-                    [164, 50, 0.42, 75],
-                    [180, 39, -0.22, 66],
-                    [205, 91, -0.31, 74],
-                    [245, 113, 0.6, 73],
-                    [282, 64, 0.1, 48],
-                ]) {
-                    root(x, y, angle + spread(0.22), length, 4);
+        const cool = '#a1e2eb';
+        const coal = '#ff350b';
+        const heart = stacked ? 'M0 -22L26 0 0 22Z' : 'M0 -26L22 0 0 26Z';
+        const outside = new Path2D(`M0 -300H405V300H0Z ${heart}`);
+        routes((y, active, side, index) => {
+            const lane = index + (side < 0 ? 0 : 4);
+            const controls = [...roots[lane], 387, y, 396, y, 400, y];
+            const curve = stacked ? controls.map((v, i) => v * (i % 2 ? 1.5 : 0.5)) : controls;
+            const trunk = `M0 0 C${curve.join(' ')}`;
+            const points = pathPoints(trunk);
+            ctx.clip(outside, 'evenodd');
+            if (active) {
+                active(trunk);
+                for (let i = 0; i < points.length; i += 2) {
+                    const { x, y } = points[i];
+                    glow(x, y, 32, coal, 0.24);
+                    glow(x, y, 14 + Math.sin(i) * 4, fire, 0.62);
                 }
-                ctx.restore();
+                const tip = points.at(-1);
+                glow(tip.x, tip.y, 31, fire, 0.82);
             }
-        }
-
-        routes((y, active, side) => {
-            ctx.save();
-            if (stacked) ctx.scale(0.5, 1.5);
-            const v = Math.sign(y);
-            const outer = Math.abs(y) === 150;
-            const weave = side * v * 13;
-            const arch = outer ? 55 : 36;
-            const end = (t, bend = 0, sway = 0) => `S${outer ? 193 : 184} ${y * 0.72 + weave + t * 16 + bend}
-                253 ${y * 0.76 + weave * 0.6 + t * 14 + sway} S307 ${y - weave * 0.6 + t * 15 - sway} 400 ${y + t * 6}`;
-            const channel = (
-                t,
-                bend,
-                sway = 0,
-            ) => `M0 ${v * (arch + t * 8)} C56 ${v * (arch + t * 7)} 63 ${v * (8 + t * 14) + sway}
-                119 ${v * (30 + weave * 0.5 + t * 10) - sway} ${end(t, bend, sway)}`;
-            if (!active) {
-                for (let i = 0; i < 50; i++) {
-                    if (i % 5 === 0) continue;
-                    const t = (i - 25) * 0.09;
-                    const path = channel(t, 32 * Math.sin(i * 17 + side * y));
-                    stroke(path, i % 4 ? ice : '#faf2dd', 0.7, 0.19 + 0.12 * Math.cos(i * 13 + y));
+            // Strands split and rejoin along the grain, narrowing at the sockets.
+            for (let i = -8; i <= 8; i++) {
+                const path = new Path2D();
+                path.moveTo(0, 0);
+                const phase = i * 0.38 + lane;
+                points.forEach(({ x, y }, j) => {
+                    const reach = Math.min(1, j / 10, (points.length - 1 - j) / 10);
+                    const sway = Math.sin(j * 0.2 + phase) + Math.cos(j * 0.325 - phase);
+                    const grain = 0.58 * Math.sin(j * 1.35 + phase) + 0.31 * Math.cos(j * 2.35 + i);
+                    path.lineTo(x, y + reach * (i * (1.1 + 0.62 * sway) + grain));
+                });
+                const intensity = 1 - Math.abs(i) * 0.074;
+                if (active) {
+                    if (i % 2 === 0) stroke(path, fire, 2.1, intensity * 0.84);
+                    stroke(path, i === 0 ? '#fff1aa' : gold, i === 0 ? 1.4 : 0.65, intensity ** 2);
+                } else {
+                    stroke(path, cool, 0.74, intensity * 0.23);
+                    if (Math.abs(i) === 4) streams.push({ path, side, transform: ctx.getTransform() });
                 }
-                streams.push({ channel, side, y, transform: ctx.getTransform() });
             }
-            strands(
-                (t) => `M0 ${t * 3} C41 ${t * 3} 63 ${v * 8 + t * 14}
-                119 ${v * (30 + weave * 0.5) + t * 10} ${end(t)}`,
-                active,
-                ice,
-            );
-            ctx.restore();
         });
-
-        ctx.save();
-        if (stacked) ctx.rotate(Math.PI / 2);
-        for (let i = 35; i > 0; i--) {
-            const radius = i * 0.89;
-            let grain = '';
-            for (let n = 0; n <= 120; n++) {
-                const a = (n * tau) / 120;
-                const wobble = 1 + 0.055 * Math.sin(5 * a + radius * 0.17) + 0.08 * Math.cos(3 * a - radius * 0.22);
-                const x = Math.cos(a) * radius * (1.42 + Math.cos(a) ** 6) * wobble;
-                const y = Math.sin(a) * radius * wobble;
-                grain += `${n ? 'L' : 'M'}${x} ${y}`;
-            }
-            const ring = new Path2D(grain);
-            rings.unshift(ring);
-            stroke(ring, i % 3 ? gold : fire, 0.7, 0.25 + random() * 0.4);
-        }
-        glow(0, 0, 80, fire, 0.46);
-        glow(0, 0, 24, fire, 0.78);
-        stroke('M-16 0 0 -7 16 0 0 7Z', '#ffbd6b', 1.4);
-        disc(0, 0, 3.5, '#fff3bb');
-        ctx.restore();
-
+        const embers = Array.from({ length: 104 }, () => ({
+            x: spread(stacked ? 280 : 370),
+            y: spread(160),
+            size: 0.5 + random() ** 3 * 1.2,
+            life: 3 + random() * 5,
+        }));
         return (time) => {
             ctx.save();
-            for (const { channel, side, y, transform } of streams) {
+            ctx.setLineDash([12, 131, 3, 159]);
+            streams.forEach(({ path, side, transform }, i) => {
                 ctx.setTransform(transform);
-                for (let i = 0; i < 10; i++) {
-                    const phase = side * time * 1.55 + i * 0.47 + y;
-                    const bend = 35 * Math.sin(phase);
-                    const sway = 14 * Math.cos(phase + side * 0.7);
-                    stroke(channel((i - 5) * 0.42, bend, sway), ice, 0.8, 0.28 + 0.16 * Math.cos(phase));
-                }
-            }
-            ctx.restore();
-            ctx.save();
-            if (stacked) ctx.rotate(Math.PI / 2);
-            rings.forEach((ring, i) => {
-                const light = (0.5 + 0.5 * Math.cos(time * 3 - i * 0.32)) ** 5;
-                if (light > 0.05) stroke(ring, gold, 1, light * (1 - i / rings.length) * 0.86);
+                ctx.lineDashOffset = i * 43 - side * time * (32 + (i % 5) * 9);
+                stroke(path, cool, 1.1, 0.62);
             });
             ctx.restore();
+            const pulse = 0.5 + 0.5 * Math.sin(time * 2.3);
+            glow(0, 0, 84 + 24 * pulse, coal, 0.18 + pulse * 0.25);
+            glow(0, 0, 19 + 13 * pulse, gold, 0.32 + pulse * 0.44);
+            embers.forEach((ember, i) => {
+                const age = (time / ember.life + i * 0.61) % 1;
+                const x = ember.x + Math.sin(age * 5 + i) * 12;
+                const y = ember.y + (0.5 - age) * 84;
+                const light = Math.sin(age * Math.PI) ** 2;
+                const warm = Math.abs(x) < 160;
+                glow(x, y, ember.size * 5, warm ? fire : cool, light * 0.57);
+                disc(x, y, ember.size, warm ? spark : cool, light * 0.92);
+            });
         };
     }
 
@@ -698,6 +668,22 @@ window.createTree = function (design, stacked) {
         stroke(trail, ray, 10, light * 0.18);
         stroke(trail, ray, 4, light * 0.48);
         stroke(trail, ray, 1.8, light);
+        if (design === 'wurzelstrom') {
+            glow(x, y, 50, fire, light * 0.52);
+            glow(x, y, 19, '#ffb825', light * 0.9);
+            // Sparks lift from the grain where the pulse passed, not from its moving tip.
+            const span = route.length * 0.17;
+            for (let i = 0; i < 15; i++) {
+                const age = (position / span + i * 0.618) % 1;
+                const origin = route[Math.round(position - age * span)];
+                if (!origin) continue;
+                const sx = origin.x + Math.cos(i * 42) * 34 * age;
+                const sy = origin.y + Math.sin(i * 22.4) * 26 * age - 26 * age ** 2;
+                const heat = Math.sin(age * Math.PI) * light;
+                glow(sx, sy, 5, fire, heat * 0.8);
+                disc(sx, sy, 0.6 + heat * 0.8, spark, heat);
+            }
+        }
         glow(x, y, 26, energy, light * 0.88);
         glow(x, y, 13, spark, light);
         disc(x, y, 3.1, '#ffffff', light);

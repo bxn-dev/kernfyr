@@ -187,6 +187,13 @@ canvas {
     width: 100%;
     display: block;
 }
+[data-design='wurzelstrom'] .scene {
+    isolation: isolate;
+    background: url('wurzelstrom.webp') center / 100% 100% no-repeat;
+}
+[data-design='wurzelstrom'] canvas {
+    mix-blend-mode: screen;
+}
 .motion {
     position: absolute;
     bottom: 0;
@@ -309,7 +316,7 @@ button small {
 .areas small {
     grid-column: 2;
 }
-.map:has(.offline[aria-pressed='true']) canvas {
+.map:has(.offline[aria-pressed='true']) .scene {
     filter: grayscale(0.85) brightness(0.65);
 }
 
@@ -379,6 +386,9 @@ td .security {
 }
 
 @media (max-width: 900px) {
+    [data-design='wurzelstrom'] .scene {
+        background-image: url('wurzelstrom-vertical.webp');
+    }
     header {
         flex-wrap: wrap;
     }
