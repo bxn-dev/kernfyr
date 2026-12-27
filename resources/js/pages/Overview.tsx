@@ -116,12 +116,16 @@ function activeLane(target: Target, tab: Tab) {
 
 function useDirectory(filtered: Target[], target: Target, search: string) {
     const list = useRef<HTMLDivElement>(null);
-    const [sourceX, setSourceX] = useState<number>();
+    const [horizontal, setHorizontal] = useState(false);
+    const [source, setSource] = useState<number>();
     const [before, setBefore] = useState(false);
     const [after, setAfter] = useState(false);
     useLayoutEffect(() => {
         const view = list.current!;
-        if (search) view.scrollLeft = 0;
+        if (search) {
+            view.scrollLeft = 0;
+            view.scrollTop = 0;
+        }
         revealSelection(view);
         const resize = new ResizeObserver(() => revealSelection(view));
         resize.observe(view);
@@ -131,13 +135,19 @@ function useDirectory(filtered: Target[], target: Target, search: string) {
         const view = list.current!;
         const selected = view.querySelector('[aria-current]');
         function position() {
-            const left = Math.max(0, view.scrollLeft);
-            const visible = view.clientWidth;
-            setBefore(left > 1);
-            setAfter(left + visible < view.scrollWidth - 1);
+            const column = getComputedStyle(view).flexDirection === 'column';
+            const offset = column ? view.scrollTop : view.scrollLeft;
+            const size = column ? view.clientHeight : view.clientWidth;
+            setHorizontal(column);
+            setBefore(offset > 1);
+            setAfter(offset + size < (column ? view.scrollHeight : view.scrollWidth) - 1);
             const rect = selected?.getBoundingClientRect();
-            const x = rect && rect.left + rect.width / 2 - view.getBoundingClientRect().left;
-            setSourceX(x !== undefined && x >= 10 && x <= visible - 10 ? x : undefined);
+            if (!rect) return setSource(undefined);
+            const box = view.getBoundingClientRect();
+            const center = column ? rect.top + rect.height / 2 - box.top : rect.left + rect.width / 2 - box.left;
+            // In the side rail the search field shares the height of the canvas.
+            const top = column ? box.top - view.parentElement!.getBoundingClientRect().top : 0;
+            setSource(center >= 10 && center <= size - 10 ? center + top : undefined);
         }
         position();
         const resize = new ResizeObserver(position);
@@ -151,27 +161,18 @@ function useDirectory(filtered: Target[], target: Target, search: string) {
     }, [target, filtered]);
     function move(direction: number) {
         const view = list.current!;
-        const width = view.firstElementChild!.getBoundingClientRect().width;
-        view.scrollLeft += direction * Math.floor(view.clientWidth / width) * width;
+        const { width, height } = view.firstElementChild!.getBoundingClientRect();
+        if (horizontal) view.scrollTop += direction * Math.floor(view.clientHeight / height) * height;
+        else view.scrollLeft += direction * Math.floor(view.clientWidth / width) * width;
     }
-    return { list, sourceX, before, after, move };
+    return { list, horizontal, source, before, after, move };
 }
 
-function Routing({
-    targets,
-    target,
-    tab,
-    central,
-}: {
-    targets: Target[];
-    target: Target;
-    tab: Tab;
-    central: Fleet['central'];
-}) {
+function Routing({ targets, target, tab }: { targets: Target[]; target: Target; tab: Tab }) {
     const [search, setSearch] = useState('');
     const query = search.trim().toLowerCase();
     const filtered = useMemo(() => targets.filter((t) => matches(t, query)), [targets, query]);
-    const { list, sourceX, before, after, move } = useDirectory(filtered, target, search);
+    const { list, horizontal, source, before, after, move } = useDirectory(filtered, target, search);
     const { plan, compose } = target.report.state;
     const services = target.report.inventory?.services;
     const count = proposals(projects(target));
@@ -197,13 +198,16 @@ function Routing({
     const lane = activeLane(target, tab);
     return (
         <section className="routing" aria-label="System und Bereich wählen">
-            <div className="page-title between">
-                <h1>Systeme</h1>
-                <Stats targets={targets} />
+            <div className="directory">
                 <div className="toolbar directory-controls">
-                    <Search label="Name oder Adresse" value={search} onChange={setSearch} />
+                    <Search
+                        label="Name oder Adresse"
+                        placeholder={before || after ? 'Suchen' : undefined}
+                        value={search}
+                        onChange={setSearch}
+                    />
                     {(before || after) && (
-                        <>
+                        <div className="toolbar directory-pages">
                             <button
                                 className="square"
                                 aria-label="Vorherige Systeme"
@@ -220,31 +224,30 @@ function Routing({
                             >
                                 <Icon icon="next" />
                             </button>
-                        </>
+                        </div>
                     )}
                 </div>
-                <Enrollment central={central} />
-            </div>
-            {(before || after) && <SkipLink to="bereiche">Systemliste überspringen</SkipLink>}
-            <div
-                className={filtered.some(longName) ? 'directory-list long-names' : 'directory-list'}
-                ref={list}
-                scroll-region=""
-            >
-                {filtered.map((t) => (
-                    <DirectoryEntry key={t.id} target={t} selected={t === target} tab={tab} />
-                ))}
-                {!filtered.length && <p role="status">Kein System gefunden.</p>}
+                {(before || after) && <SkipLink to="bereiche">Systemliste überspringen</SkipLink>}
+                <div
+                    className={filtered.some(longName) ? 'directory-list long-names' : 'directory-list'}
+                    ref={list}
+                    scroll-region=""
+                >
+                    {filtered.map((t) => (
+                        <DirectoryEntry key={t.id} target={t} selected={t === target} tab={tab} />
+                    ))}
+                    {!filtered.length && <p role="status">Kein System gefunden.</p>}
+                </div>
             </div>
             <div className="route-signal">
-                {sourceX === undefined && (
+                {source === undefined && (
                     <div className="toolbar signal-source">
                         <small>Ausgewählt:</small>
                         <strong className="truncate">{name(target)}</strong>
                         <small className={target.online ? 'good' : ''}>{target.online ? 'Online' : 'Offline'}</small>
                     </div>
                 )}
-                <Signal sourceX={sourceX} online={target.online} lane={lane} active={!!active} />
+                <Signal horizontal={horizontal} source={source} online={target.online} lane={lane} active={!!active} />
             </div>
             <nav id="bereiche" aria-label={`Bereiche von ${name(target)}`} className="routes">
                 {lanes.map((key, index) => (
@@ -335,7 +338,12 @@ export default function Overview({ fleet, system, tab, activity, runs = [] }: Pr
     return (
         <main id="content" className="overview">
             <Head title={system ? name(target) : 'Systeme'} />
-            <Routing targets={targets} target={target} tab={tab} central={fleet.central} />
+            <div className="page-title between">
+                <h1>Systeme</h1>
+                <Stats targets={targets} />
+                <Enrollment central={fleet.central} />
+            </div>
+            <Routing targets={targets} target={target} tab={tab} />
             <div className="workspace">
                 <aside className="metadata">
                     <div className="identity">

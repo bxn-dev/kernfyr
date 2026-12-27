@@ -43,10 +43,12 @@ export function Empty({ icon, title, children }: { icon: SymbolName; title: stri
 
 export function Search({
     label,
+    placeholder = label,
     value,
     onChange,
 }: {
     label: string;
+    placeholder?: string;
     value: string;
     onChange: (value: string) => void;
 }) {
@@ -58,7 +60,7 @@ export function Search({
                 value={value}
                 onChange={(e) => onChange(e.target.value)}
                 aria-label={label}
-                placeholder={label}
+                placeholder={placeholder}
             />
         </label>
     );

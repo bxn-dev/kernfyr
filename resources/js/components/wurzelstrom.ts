@@ -1,12 +1,12 @@
-export type RootState = { sourceX?: number; online?: boolean; lane: number; active?: boolean };
+export type RootState = { source?: number; horizontal?: boolean; online?: boolean; lane: number; active?: boolean };
 
 const cool = '#66dbff';
 const gold = '#ffb061';
 const inset = 10;
 
 // Share the sampled curve between the glow, fibres and packets. Measuring
-// SVG paths during a horizontal scroll stalls the system list.
-function root(sourceX: number, width: number, height: number, index: number) {
+// SVG paths during a scroll stalls the system list.
+function root(sourceX: number, width: number, height: number, index: number, horizontal: boolean) {
     const dx = ((index + 0.5) * width) / 4 - sourceX;
     const dy = height - 2 * inset;
     const distance = Math.hypot(dx, dy);
@@ -14,9 +14,9 @@ function root(sourceX: number, width: number, height: number, index: number) {
     // Longer branches turn outwards earlier so the four paths fan out even
     // when the selected machine is at the far end of the list.
     const reach = Math.abs(dx) / width;
-    const startX = 0.02 + 0.52 * reach;
-    const startY = 0.56 - 0.64 * reach ** 2;
-    const endY = 0.74 - 0.26 * reach ** 2;
+    const startX = horizontal ? 0.21 : 0.02 + 0.52 * reach;
+    const startY = horizontal ? 0.14 - 0.075 * reach : 0.56 - 0.64 * reach ** 2;
+    const endY = horizontal ? 0.5 : 0.74 - 0.26 * reach ** 2;
     const points = [];
     const path = new Path2D();
     for (let i = 0; i <= steps; i++) {
@@ -93,20 +93,28 @@ function brushes(ctx: CanvasRenderingContext2D) {
 
 export function drawRoots(
     screen: CanvasRenderingContext2D,
-    width: number,
-    height: number,
-    { sourceX = width / 2, online = true, lane, active }: RootState,
+    screenWidth: number,
+    screenHeight: number,
+    { source, horizontal = false, online = true, lane, active }: RootState,
 ) {
+    // Work in the same top-to-bottom coordinates for both layouts. Transpose
+    // both layers when the machine list and the destinations flank the canvas.
+    const width = horizontal ? screenHeight : screenWidth;
+    const height = horizontal ? screenWidth : screenHeight;
+    const sourceX = source ?? width / 2;
     const scale = Math.min(2, window.devicePixelRatio);
     // Draw the fixed layer directly into the cache. Only the particles and
     // moving dashes need to be painted again between layout or state changes.
     const still = document.createElement('canvas');
-    still.width = Math.round(width * scale);
-    still.height = Math.round(height * scale);
+    still.width = Math.round(screenWidth * scale);
+    still.height = Math.round(screenHeight * scale);
     if (screen.canvas.width !== still.width) screen.canvas.width = still.width;
     if (screen.canvas.height !== still.height) screen.canvas.height = still.height;
     const ctx = still.getContext('2d')!;
-    ctx.scale(scale, scale);
+    for (const layer of [ctx, screen]) {
+        if (horizontal) layer.setTransform(0, scale, scale, 0, 0, 0);
+        else layer.setTransform(scale, 0, 0, scale, 0, 0);
+    }
     const { stroke, ring, light } = brushes(ctx);
     const cold = particle('#19caff');
     const hot = particle('#ff5008');
@@ -125,7 +133,7 @@ export function drawRoots(
     }
 
     const streams = Array.from({ length: 4 }, (_, index) => ({
-        ...root(sourceX, width, height, index),
+        ...root(sourceX, width, height, index, horizontal),
         index,
         lit: online && lane === index,
     }));
@@ -172,7 +180,6 @@ export function drawRoots(
     socket(sourceX, inset, 0, route.length > 0);
 
     const overlay = brushes(screen);
-    screen.setTransform(scale, 0, 0, scale, 0, 0);
     const stars = Array.from({ length: Math.round((width * height) / 1400) }, () => ({
         x: random() * width,
         y: random() * height,

@@ -30,16 +30,27 @@
     .routing {
         border-bottom: 1px solid var(--color-line);
     }
-    .routing .page-title {
+    .overview .page-title {
         padding-block: 0.9rem;
     }
     .routing .skip:focus {
         top: auto;
     }
-    .directory-controls {
+    .directory {
+        background: var(--surface);
+    }
+    .directory .directory-controls {
+        padding: 0.68rem var(--pad);
+        border-bottom: 1px solid var(--color-line);
         gap: 0.4rem;
     }
-    .directory-controls button:first-of-type svg {
+    .directory .search {
+        flex: 1;
+    }
+    .directory .directory-pages {
+        gap: 0.3rem;
+    }
+    .directory-pages button:first-child svg {
         rotate: 180deg;
     }
     .directory-list {
@@ -49,9 +60,8 @@
         overscroll-behavior-x: contain;
         scroll-snap-type: x proximity;
         scrollbar-width: none;
-        background: var(--surface);
         border-bottom: 1px solid var(--color-line);
-        min-height: 4.5rem;
+        min-height: 4.1rem;
     }
     .directory-list > p {
         margin: auto;
@@ -70,7 +80,7 @@
         box-shadow: inset 1px 0 #1b2123;
     }
     .directory-entry {
-        flex: 1 0 min(13rem, 100%);
+        flex: 1 0 max(5rem, 25%);
         flex-direction: column;
         scroll-snap-align: start;
         container-type: inline-size;
@@ -137,7 +147,7 @@
         position: relative;
         display: flex;
         flex-direction: column;
-        height: clamp(10rem, 23vh, 16rem);
+        height: clamp(8rem, 21svh, 13rem);
         background: #040809;
     }
     .routing .signal {
@@ -304,22 +314,110 @@
         .overview {
             --rail: 14rem;
         }
-        .routing .page-title {
+        .overview .page-title {
             display: grid;
-            grid-template-columns: auto minmax(0, 1fr) auto;
+            grid-template-columns: auto minmax(0, 1fr);
             gap: 0.7rem 1rem;
+        }
+        .overview .page-title > button {
+            justify-self: end;
         }
         .overview .page-meta {
             grid-area: 2 / 1 / 3 / -1;
         }
-        .directory-controls {
-            justify-content: end;
-        }
-        .directory-entry {
-            flex-basis: 11rem;
-        }
         .routes a {
             gap: 0.55rem;
+        }
+    }
+    @media (width > 46rem) {
+        .routing {
+            display: grid;
+            grid-template-columns: var(--rail) minmax(0, 1fr) clamp(10rem, 16vw, 18rem);
+            grid-template-rows: clamp(19rem, 35vh, 23rem);
+        }
+        .directory {
+            display: flex;
+            flex-direction: column;
+            border-right: 1px solid var(--color-line);
+        }
+        .directory .directory-controls {
+            height: 3.9rem;
+            padding-inline: var(--pad) 0.8rem;
+        }
+        .directory-pages button.square {
+            min-width: 1.95rem;
+            padding-inline: 0;
+        }
+        .directory-pages button:first-child svg {
+            rotate: -90deg;
+        }
+        .directory-pages button:last-child svg {
+            rotate: 90deg;
+        }
+        .directory-list {
+            flex: 1;
+            flex-direction: column;
+            overflow: hidden auto;
+            overscroll-behavior: contain;
+            scroll-snap-type: y proximity;
+            border-bottom: 0;
+        }
+        .directory-entry,
+        .directory-list.long-names .directory-entry {
+            flex: 0 0 25%;
+            align-items: stretch;
+            padding: 0 0.9rem 0 var(--pad);
+        }
+        .directory-entry strong {
+            margin-right: auto;
+        }
+        .long-names .directory-entry {
+            gap: 0;
+        }
+        .long-names .directory-entry strong {
+            font-size: 1rem;
+        }
+        .long-names .directory-entry small {
+            line-height: 1.2;
+        }
+        .directory-entry + a,
+        .routes a + a {
+            box-shadow: inset 0 1px #1b2123;
+        }
+        .directory-entry[aria-current] {
+            background: linear-gradient(-90deg, #ff62201b, transparent);
+            box-shadow: inset -2px 0 var(--color-accent);
+        }
+        .routing .route-signal {
+            flex-direction: row;
+            height: auto;
+        }
+        .routing .signal {
+            min-width: 0;
+        }
+        .signal-source {
+            flex-direction: column;
+            max-width: 40%;
+        }
+        .signal-source strong {
+            max-width: 100%;
+        }
+        .signal-motion {
+            inset: 0.5rem auto auto 0.5rem;
+        }
+        .routes {
+            grid-template-columns: 1fr;
+            grid-template-rows: repeat(4, minmax(0, 1fr));
+            border: 0;
+            border-left: 1px solid var(--color-line);
+        }
+        .routes a {
+            justify-content: flex-start;
+            padding-inline: clamp(0.75rem, 1.6vw, 2rem) 0.5rem;
+        }
+        .routes a[aria-current] {
+            background: linear-gradient(90deg, #ff62201b, transparent);
+            box-shadow: inset 2px 0 var(--color-accent);
         }
     }
     @media (max-width: 46rem) {
@@ -338,20 +436,13 @@
             width: 100%;
         }
         .overview .page-title {
-            grid-template-columns: auto minmax(0, 1fr);
             gap: 0.55rem;
             padding-block: 0.65rem;
-        }
-        .directory-controls {
-            grid-column: 1 / -1;
-            gap: 0.4rem;
         }
         .overview .page-title h1 {
             font-size: clamp(1.25rem, 6.4vw, 1.6rem);
         }
         .overview .page-title > button {
-            grid-area: 1 / 2;
-            justify-self: end;
             padding-inline: 0.65rem;
         }
         .overview .page-meta > span {
@@ -362,19 +453,12 @@
             gap: 0.35rem 0.6rem;
             justify-content: space-between;
         }
-        .directory-list {
-            min-height: 4.1rem;
-        }
         .directory-entry {
-            flex-basis: max(5rem, 25%);
             padding-inline: 0.18rem;
         }
         .directory-entry strong,
         .routes strong {
             font-size: 1rem;
-        }
-        .routing .route-signal {
-            height: clamp(8rem, 21svh, 13rem);
         }
         .signal-motion {
             bottom: 50%;
