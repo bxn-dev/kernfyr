@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="de">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>Kernfyr · Yggdrasil</title>
+        <link rel="stylesheet" href="style.css" />
+        <script defer src="visuals.js"></script>
+        <script defer src="preview.js"></script>
+    </head>
+    <body>
+        <header>
+            <div class="brand">
+                <svg viewBox="0 0 40 40" aria-hidden="true">
+                    <path
+                        fill="#ff613b"
+                        d="M2 8 12 2v13l-5 5 5 5v13L2 32ZM15 12 25 2h14L22 19ZM15 28 25 38h14L22 21Z"
+                    />
+                    <path fill="#ffb75c" d="m15 15 5 5-5 5-5-5Z" />
+                </svg>
+                KERNFYR
+            </div>
+            <nav aria-label="Entwurf">
+                <a href="#weltesche"><span>01</span> Weltesche</a>
+                <a href="#wurzelstrom"><span>02</span> Wurzelstrom</a>
+                <a href="#weltenring"><span>03</span> Weltenring</a>
+                <a href="#eisrune"><span>04</span> Eisrune</a>
+            </nav>
+        </header>
+        <main>
+            <div class="summary">
+                <h1>Systeme</h1>
+                <span>3 von 4 online</span>
+                <span>8 APT-Updates</span>
+                <span class="security">
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path id="shield" d="M12 2 3 6v4q0 8 9 12 9-4 9-12V6zM9 12l2 2 4-5" />
+                    </svg>
+                    4 Sicherheitsupdates
+                </span>
+            </div>
+            <section class="map" aria-label="System und Bereich wählen">
+                <div class="hosts">
+                    <button><strong>Atlas</strong><small>atlas.lab</small><span>Online</span></button>
+                    <button><strong>Fjord</strong><small>fjord.lab</small><span>Online</span></button>
+                    <button><strong>Nordlicht</strong><small>nordlicht.lab</small><span>Online</span></button>
+                    <button class="offline"><strong>Sund</strong><small>sund.lab</small><span>Offline</span></button>
+                </div>
+                <canvas width="1600" height="800" aria-hidden="true"></canvas>
+                <div class="areas">
+                    <button>
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10m-5-17 9 5" />
+                        </svg>
+                        <strong>Pakete</strong><small></small>
+                    </button>
+                    <button>
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5" />
+                        </svg>
+                        <strong>Docker</strong><small></small>
+                    </button>
+                    <button>
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M1 12h6l3-9 4 18 3-9h6" /></svg>
+                        <strong>Dienste</strong><small></small>
+                    </button>
+                    <button>
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <path d="M3 4h18v13H3zM8 21h8m-4-4v4M7 8l3 2.5L7 13m6 0h4" />
+                        </svg>
+                        <strong>Agent</strong><small></small>
+                    </button>
+                </div>
+            </section>
+            <section class="details" aria-live="polite" aria-label="Details"></section>
+        </main>
+    </body>
+</html>
