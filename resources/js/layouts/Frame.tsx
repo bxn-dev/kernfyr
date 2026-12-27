@@ -1,6 +1,14 @@
 import { Link, router, usePage, usePoll } from '@inertiajs/react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Brand, ConnectionIssue, ConnectionWarning, productName, WaitingForAgent } from '@/components/Controls';
+import {
+    Brand,
+    ConnectionIssue,
+    ConnectionWarning,
+    LivePaused,
+    productName,
+    SkipLink,
+    WaitingForAgent,
+} from '@/components/Controls';
 import { Icon } from '@/components/Icon';
 import { busy, jobTitle, name, results } from '@/fleet';
 import type { Fleet, Run } from '@/types/fleet';
@@ -112,9 +120,7 @@ export default function Frame({ children }: { children: ReactNode }) {
             <div className={paused ? 'paused' : undefined}>
                 {fleet && (
                     <>
-                        <a className="skip" href="#content">
-                            Zum Inhalt
-                        </a>
+                        <SkipLink to="content">Zum Inhalt</SkipLink>
                         <header className="masthead">
                             <Link href="/" className="home" aria-label={`${productName} · Systeme`}>
                                 <Brand />
@@ -171,7 +177,9 @@ export default function Frame({ children }: { children: ReactNode }) {
                     </>
                 )}
                 <ConnectionWarning />
-                <WaitingForAgent.Provider value={setWaiting}>{children}</WaitingForAgent.Provider>
+                <LivePaused.Provider value={paused}>
+                    <WaitingForAgent.Provider value={setWaiting}>{children}</WaitingForAgent.Provider>
+                </LivePaused.Provider>
             </div>
         </ConnectionIssue.Provider>
     );

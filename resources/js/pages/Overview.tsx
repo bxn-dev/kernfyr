@@ -1,19 +1,31 @@
 import { Head, Link } from '@inertiajs/react';
-import { useLayoutEffect, useRef, useState } from 'react';
+import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Apt, Services } from '@/components/Apt';
 import { Compose } from '@/components/Compose';
-import { Empty, revealSelection, Search } from '@/components/Controls';
+import { Empty, revealSelection, Search, SkipLink } from '@/components/Controls';
 import { Enrollment } from '@/components/Enrollment';
 import { Icon } from '@/components/Icon';
 import { Agent, TargetNotes, Transmission } from '@/components/Operations';
 import { ActivityChart, Runs } from '@/components/Runs';
-import { Signal } from '@/components/Signal';
+import { Signal, type Port } from '@/components/Signal';
 import { current, matches, name, pending, projects, proposals, securityUpdates, sorted, time } from '@/fleet';
 import type { Activity, Fleet, Run, Tab, Target } from '@/types/fleet';
 
 type Props = { fleet: Fleet; system: string | null; tab: Tab; activity: Activity[]; runs?: Run[] };
 
-function DirectoryEntry({ target, selected, tab }: { target: Target; selected: boolean; tab: Tab }) {
+function longName(target: Target) {
+    return name(target).length > 10;
+}
+
+const DirectoryEntry = memo(function DirectoryEntry({
+    target,
+    selected,
+    tab,
+}: {
+    target: Target;
+    selected: boolean;
+    tab: Tab;
+}) {
     const { state, reboot_required } = target.report;
     const stacks = projects(target);
     const { plan, last } = state;
@@ -34,38 +46,49 @@ function DirectoryEntry({ target, selected, tab }: { target: Target; selected: b
             preserveState
             preserveScroll
             aria-current={selected ? 'true' : undefined}
+            title={`${name(target)} · ${target.host}`}
         >
-            <i className={`dot ${target.online ? 'good' : ''}`} title={target.online ? 'Online' : 'Offline'} />
-            <span className="min-w-0">
-                <strong className="block truncate">{name(target)}</strong>
-                <small className="block truncate">
-                    {!target.online ? 'Offline · ' : ''}
-                    {running?.step ?? target.host}
-                </small>
+            <span className="toolbar">
+                <strong className={longName(target) ? 'line-clamp-2 leading-tight' : 'truncate'}>{name(target)}</strong>
+                {running ? (
+                    <span className="text-accent">
+                        <Icon icon="pulse" />
+                        <span className="sr-only">{running.step}</span>
+                    </span>
+                ) : (
+                    <>
+                        {attention && (
+                            <span className="warn">
+                                <Icon icon="warning" size={15} />
+                                <span className="sr-only">Hinweise</span>
+                            </span>
+                        )}
+                        {updates > 0 && (
+                            <>
+                                <span className="toolbar changes-count" aria-hidden="true">
+                                    <Icon icon="download" size={14} />
+                                    {updates}
+                                </span>
+                                <span className="sr-only">
+                                    {updates} {updates === 1 ? 'Änderung' : 'Änderungen'}
+                                </span>
+                            </>
+                        )}
+                    </>
+                )}
             </span>
-            {running ? (
-                <span className="text-accent">
-                    <Icon icon="pulse" />
+            <small className="toolbar">
+                <span className={`toolbar reachability ${target.online ? 'good' : ''}`}>
+                    <i className="dot" />
+                    {target.online ? 'Online' : 'Offline'}
                 </span>
-            ) : (
-                <span className="toolbar">
-                    {attention && (
-                        <span className="warn">
-                            <Icon icon="warning" size={15} />
-                            <span className="sr-only">Hinweise</span>
-                        </span>
-                    )}
-                    {updates > 0 && (
-                        <span className="mono">
-                            {updates}
-                            <span className="sr-only">{updates === 1 ? ' Änderung' : ' Änderungen'}</span>
-                        </span>
-                    )}
+                <span className="host truncate" aria-hidden={!!running}>
+                    {running?.step ?? target.host}
                 </span>
-            )}
+            </small>
         </Link>
     );
-}
+});
 
 const lanes = ['pakete', 'docker', 'dienste', 'agent'] as const;
 
@@ -82,30 +105,55 @@ function activeLane(target: Target, tab: Tab) {
         case 'start_service':
             return 2;
         case 'maintenance':
-            return action.packages && action.docker ? 3 : action.docker ? 1 : 0;
+            if (action.packages && action.docker) return -1;
+            return action.docker ? 1 : 0;
         case undefined:
-            return tab === 'laeufe' ? 3 : lanes.indexOf(tab);
+            return tab === 'laeufe' ? -1 : lanes.indexOf(tab);
         default:
             return 0;
     }
 }
 
-function Routing({ targets, target, tab }: { targets: Target[]; target: Target; tab: Tab }) {
-    const [search, setSearch] = useState('');
+function useDirectory(filtered: Target[], target: Target, search: string) {
     const list = useRef<HTMLDivElement>(null);
-    const [source, setSource] = useState(148);
-    const filtered = targets.filter((t) => matches(t, search.trim().toLowerCase()));
+    const [ports, setPorts] = useState<Port[]>([]);
+    const [before, setBefore] = useState(false);
+    const [after, setAfter] = useState(false);
     useLayoutEffect(() => {
-        revealSelection(list.current!);
+        const view = list.current!;
+        if (search) view.scrollLeft = 0;
+        revealSelection(view);
+        const resize = new ResizeObserver(() => revealSelection(view));
+        resize.observe(view);
+        return () => resize.disconnect();
     }, [target.id, search]);
     useLayoutEffect(() => {
         const view = list.current!;
         function position() {
-            const node = view.querySelector('[aria-current]');
-            if (!node) return setSource(148);
-            const { top, height } = node.getBoundingClientRect();
-            const box = view.parentElement!.getBoundingClientRect();
-            setSource(Math.max(8, Math.min(288, Math.round((296 * (top + height / 2 - box.top)) / box.height))));
+            const left = Math.max(0, view.scrollLeft);
+            const visible = view.clientWidth;
+            setBefore(left > 1);
+            setAfter(left + visible < view.scrollWidth - 1);
+            // Only the visible entries have a socket, even for a fleet of hundreds.
+            const width = view.firstElementChild!.getBoundingClientRect().width;
+            const next: Port[] = [];
+            for (let i = Math.floor(left / width); i < filtered.length; i++) {
+                const x = (i + 0.5) * width - left;
+                if (x > visible) break;
+                if (x >= 0) next.push({ index: i, x, online: filtered[i].online, selected: filtered[i] === target });
+            }
+            setPorts((prev) =>
+                prev.length === next.length &&
+                prev.every(
+                    (p, i) =>
+                        p.index === next[i].index &&
+                        p.x === next[i].x &&
+                        p.online === next[i].online &&
+                        p.selected === next[i].selected,
+                )
+                    ? prev
+                    : next,
+            );
         }
         position();
         const resize = new ResizeObserver(position);
@@ -115,34 +163,98 @@ function Routing({ targets, target, tab }: { targets: Target[]; target: Target; 
             view.removeEventListener('scroll', position);
             resize.disconnect();
         };
-    }, [target.id, search, targets]);
+    }, [target, filtered]);
+    function move(direction: number) {
+        const view = list.current!;
+        const width = view.firstElementChild!.getBoundingClientRect().width;
+        view.scrollLeft += direction * Math.floor(view.clientWidth / width) * width;
+    }
+    return { list, ports, before, after, move };
+}
+
+function Routing({
+    targets,
+    target,
+    tab,
+    central,
+}: {
+    targets: Target[];
+    target: Target;
+    tab: Tab;
+    central: Fleet['central'];
+}) {
+    const [search, setSearch] = useState('');
+    const query = search.trim().toLowerCase();
+    const filtered = useMemo(() => targets.filter((t) => matches(t, query)), [targets, query]);
+    const { list, ports, before, after, move } = useDirectory(filtered, target, search);
     const { plan, compose } = target.report.state;
     const services = target.report.inventory?.services;
     const count = proposals(projects(target));
     const active = current(target);
     const changes = pending(target);
+    const packageLabel = plan?.packages.removals?.length
+        ? changes === 1
+            ? 'Änderung'
+            : 'Änderungen'
+        : changes === 1
+          ? 'Update'
+          : 'Updates';
     const labels = [
-        ['Pakete', plan ? `${changes} ${changes === 1 ? 'Änderung' : 'Änderungen'}` : 'Ungeprüft'],
-        ['Docker', compose ? `${count} ${count === 1 ? 'Update' : 'Updates'}` : 'Ungeprüft'],
-        ['Dienste', services ? `${services.filter((s) => s.active).length}/${services.length} aktiv` : 'Kein Bestand'],
-        ['Agent', target.online ? `v${target.report.version}` : 'Offline'],
-    ];
+        ['Pakete', plan ? `${changes} ${packageLabel}` : 'Ungeprüft', 'box'],
+        ['Docker', compose ? `${count} ${count === 1 ? 'Update' : 'Updates'}` : 'Ungeprüft', 'layers'],
+        [
+            'Dienste',
+            services ? `${services.filter((s) => s.active).length}/${services.length} aktiv` : 'Kein Bestand',
+            'pulse',
+        ],
+        ['Agent', target.online ? `v${target.report.version}` : 'Offline', 'monitor'],
+    ] as const;
     const lane = activeLane(target, tab);
     return (
         <section className="routing" aria-label="System und Bereich wählen">
-            <div className="directory">
-                <Search label="Name oder Adresse" value={search} onChange={setSearch} />
-                <div className="directory-list" ref={list} scroll-region="">
-                    {filtered.map((t) => (
-                        <DirectoryEntry key={t.id} target={t} selected={t === target} tab={tab} />
-                    ))}
-                    {!filtered.length && <p>Kein System gefunden.</p>}
+            <div className="page-title between">
+                <h1>Systeme</h1>
+                <Stats targets={targets} />
+                <div className="toolbar directory-controls">
+                    <Search label="Name oder Adresse" value={search} onChange={setSearch} />
+                    {(before || after) && (
+                        <>
+                            <button
+                                className="square"
+                                aria-label="Vorherige Systeme"
+                                disabled={!before}
+                                onClick={() => move(-1)}
+                            >
+                                <Icon icon="next" />
+                            </button>
+                            <button
+                                className="square"
+                                aria-label="Weitere Systeme"
+                                disabled={!after}
+                                onClick={() => move(1)}
+                            >
+                                <Icon icon="next" />
+                            </button>
+                        </>
+                    )}
                 </div>
+                <Enrollment central={central} />
+            </div>
+            {(before || after) && <SkipLink to="bereiche">Systemliste überspringen</SkipLink>}
+            <div
+                className={filtered.some(longName) ? 'directory-list long-names' : 'directory-list'}
+                ref={list}
+                scroll-region=""
+            >
+                {filtered.map((t) => (
+                    <DirectoryEntry key={t.id} target={t} selected={t === target} tab={tab} />
+                ))}
+                {!filtered.length && <p role="status">Kein System gefunden.</p>}
             </div>
             <div className="route-signal">
-                <Signal source={source} lane={lane} active={target.online && !!active} />
+                <Signal ports={ports} online={target.online} lane={lane} active={!!active} />
             </div>
-            <nav aria-label="Bereiche" className="routes">
+            <nav id="bereiche" aria-label="Bereiche" className="routes">
                 {lanes.map((key, index) => (
                     <Link
                         key={key}
@@ -152,6 +264,7 @@ function Routing({ targets, target, tab }: { targets: Target[]; target: Target; 
                         aria-current={tab === key ? 'page' : undefined}
                         className={index === lane ? 'lit' : ''}
                     >
+                        <Icon icon={labels[index][2]} size={21} />
                         <span>
                             <strong>{labels[index][0]}</strong>
                             <small>
@@ -162,7 +275,6 @@ function Routing({ targets, target, tab }: { targets: Target[]; target: Target; 
                                     : labels[index][1]}
                             </small>
                         </span>
-                        <Icon icon="next" size={15} />
                     </Link>
                 ))}
             </nav>
@@ -231,12 +343,7 @@ export default function Overview({ fleet, system, tab, activity, runs = [] }: Pr
     return (
         <main id="content" className="overview">
             <Head title={system ? name(target) : 'Systeme'} />
-            <div className="page-title between">
-                <h1>Systeme</h1>
-                <Stats targets={targets} />
-                <Enrollment central={fleet.central} />
-            </div>
-            <Routing targets={targets} target={target} tab={tab} />
+            <Routing targets={targets} target={target} tab={tab} central={fleet.central} />
             <div className="workspace">
                 <aside className="metadata">
                     <div className="identity">

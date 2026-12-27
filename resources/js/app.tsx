@@ -28,7 +28,7 @@ window.addEventListener('pageshow', (event) => {
 void createInertiaApp({
     serverHead: true,
     title: (title) => (title ? `${title} · ${productName}` : productName),
-    progress: { color: '#ff613b' },
+    progress: { color: '#ff7248' },
     layout: () => Frame,
 });
 

@@ -12,6 +12,25 @@ export function Brand() {
     );
 }
 
+export function SkipLink({ to, children }: { to: string; children: string }) {
+    return (
+        <a
+            className="skip"
+            href={`#${to}`}
+            onClick={(event) => {
+                const target = document.getElementById(to);
+                if (!target) return;
+                // Inertia resets every scroll region on a native fragment navigation.
+                event.preventDefault();
+                target.tabIndex = -1;
+                target.focus();
+            }}
+        >
+            {children}
+        </a>
+    );
+}
+
 export function Empty({ icon, title, children }: { icon: SymbolName; title: string; children?: ReactNode }) {
     return (
         <div className="empty">
@@ -54,6 +73,7 @@ export function ErrorMessage({ children }: { children?: ReactNode }) {
 }
 
 export const ConnectionIssue = createContext('');
+export const LivePaused = createContext(false);
 export const WaitingForAgent = createContext<(waiting: boolean) => void>(() => {});
 
 // Keep the selection in its own scroll region without shifting the whole page.
