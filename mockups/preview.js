@@ -38,6 +38,7 @@ const systems = [
     { os: 'Debian 12', arch: 'arm64', time: '14:08' },
 ];
 
+const connected = systems.map((system) => Boolean(system.packages));
 const designs = [...document.querySelectorAll('nav a')];
 const hosts = [...document.querySelectorAll('.hosts button')];
 const areas = [...document.querySelectorAll('.areas button')];
@@ -64,7 +65,7 @@ function animate(now) {
 function syncMotion() {
     cancelAnimationFrame(frame);
     previous = undefined;
-    motion.hidden = !systems[host].packages;
+    motion.hidden = !connected[host];
     motion.classList.toggle('paused', paused);
     motion.title = paused ? 'Animation abspielen' : 'Animation anhalten';
     motion.setAttribute('aria-label', motion.title);
@@ -102,7 +103,7 @@ function table(labels, rows) {
 
 function showDetails() {
     const system = systems[host];
-    const online = Boolean(system.packages);
+    const online = connected[host];
     const name = hosts[host].querySelector('strong').textContent;
     const services = ['ssh', 'docker', 'systemd-timesyncd'].map((unit) => [unit, 'systemd', 'Aktiviert', 'Aktiv']);
     const counts = online
@@ -169,7 +170,7 @@ function showDesign() {
     document.title = `Kernfyr · ${active.textContent}`;
     const design = active.hash.slice(1);
     document.documentElement.dataset.design = design;
-    tree = window.createTree(design, stacked.matches);
+    tree = window.createTree(design, stacked.matches, connected);
     showRoute();
 }
 
