@@ -7,7 +7,7 @@ import { Enrollment } from '@/components/Enrollment';
 import { Icon } from '@/components/Icon';
 import { Agent, TargetNotes, Transmission } from '@/components/Operations';
 import { ActivityChart, Runs } from '@/components/Runs';
-import { Signal, type Port } from '@/components/Signal';
+import { Signal } from '@/components/Signal';
 import { current, matches, name, pending, projects, proposals, securityUpdates, sorted, time } from '@/fleet';
 import type { Activity, Fleet, Run, Tab, Target } from '@/types/fleet';
 
@@ -116,7 +116,7 @@ function activeLane(target: Target, tab: Tab) {
 
 function useDirectory(filtered: Target[], target: Target, search: string) {
     const list = useRef<HTMLDivElement>(null);
-    const [ports, setPorts] = useState<Port[]>([]);
+    const [sourceX, setSourceX] = useState<number>();
     const [before, setBefore] = useState(false);
     const [after, setAfter] = useState(false);
     useLayoutEffect(() => {
@@ -129,35 +129,20 @@ function useDirectory(filtered: Target[], target: Target, search: string) {
     }, [target.id, search]);
     useLayoutEffect(() => {
         const view = list.current!;
+        const selected = view.querySelector('[aria-current]');
         function position() {
             const left = Math.max(0, view.scrollLeft);
             const visible = view.clientWidth;
             setBefore(left > 1);
             setAfter(left + visible < view.scrollWidth - 1);
-            // Only the visible entries have a socket, even for a fleet of hundreds.
-            const width = view.firstElementChild!.getBoundingClientRect().width;
-            const next: Port[] = [];
-            for (let i = Math.floor(left / width); i < filtered.length; i++) {
-                const x = (i + 0.5) * width - left;
-                if (x > visible) break;
-                if (x >= 0) next.push({ index: i, x, online: filtered[i].online, selected: filtered[i] === target });
-            }
-            setPorts((prev) =>
-                prev.length === next.length &&
-                prev.every(
-                    (p, i) =>
-                        p.index === next[i].index &&
-                        p.x === next[i].x &&
-                        p.online === next[i].online &&
-                        p.selected === next[i].selected,
-                )
-                    ? prev
-                    : next,
-            );
+            const rect = selected?.getBoundingClientRect();
+            const x = rect && rect.left + rect.width / 2 - view.getBoundingClientRect().left;
+            setSourceX(x !== undefined && x >= 10 && x <= visible - 10 ? x : undefined);
         }
         position();
         const resize = new ResizeObserver(position);
         resize.observe(view);
+        if (selected) resize.observe(selected);
         view.addEventListener('scroll', position);
         return () => {
             view.removeEventListener('scroll', position);
@@ -169,7 +154,7 @@ function useDirectory(filtered: Target[], target: Target, search: string) {
         const width = view.firstElementChild!.getBoundingClientRect().width;
         view.scrollLeft += direction * Math.floor(view.clientWidth / width) * width;
     }
-    return { list, ports, before, after, move };
+    return { list, sourceX, before, after, move };
 }
 
 function Routing({
@@ -186,7 +171,7 @@ function Routing({
     const [search, setSearch] = useState('');
     const query = search.trim().toLowerCase();
     const filtered = useMemo(() => targets.filter((t) => matches(t, query)), [targets, query]);
-    const { list, ports, before, after, move } = useDirectory(filtered, target, search);
+    const { list, sourceX, before, after, move } = useDirectory(filtered, target, search);
     const { plan, compose } = target.report.state;
     const services = target.report.inventory?.services;
     const count = proposals(projects(target));
@@ -252,9 +237,16 @@ function Routing({
                 {!filtered.length && <p role="status">Kein System gefunden.</p>}
             </div>
             <div className="route-signal">
-                <Signal ports={ports} online={target.online} lane={lane} active={!!active} />
+                {sourceX === undefined && (
+                    <div className="toolbar signal-source">
+                        <small>Ausgewählt:</small>
+                        <strong className="truncate">{name(target)}</strong>
+                        <small className={target.online ? 'good' : ''}>{target.online ? 'Online' : 'Offline'}</small>
+                    </div>
+                )}
+                <Signal sourceX={sourceX} online={target.online} lane={lane} active={!!active} />
             </div>
-            <nav id="bereiche" aria-label="Bereiche" className="routes">
+            <nav id="bereiche" aria-label={`Bereiche von ${name(target)}`} className="routes">
                 {lanes.map((key, index) => (
                     <Link
                         key={key}

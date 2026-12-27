@@ -3,13 +3,11 @@ import { LivePaused } from './Controls';
 import { Icon } from './Icon';
 import { drawRoots, type RootState } from './wurzelstrom';
 
-export type { Port } from './wurzelstrom';
-
-export function Signal({ ports, online, lane, active }: RootState) {
+export function Signal({ sourceX, online, lane, active }: RootState) {
     const canvas = useRef<HTMLCanvasElement>(null);
     const elapsed = useRef(0);
     const livePaused = useContext(LivePaused);
-    const canPlay = !!ports && online && !livePaused;
+    const canPlay = online && !livePaused;
     const [paused, setPaused] = useState(false);
 
     useEffect(() => {
@@ -21,7 +19,7 @@ export function Signal({ ports, online, lane, active }: RootState) {
         const resize = new ResizeObserver(([entry]) => {
             const { width, height } = entry.contentRect;
             if (!width || !height) return;
-            draw = drawRoots(ctx, width, height, { ports, online, lane, active });
+            draw = drawRoots(ctx, width, height, { sourceX, online, lane, active });
             draw(elapsed.current);
         });
         resize.observe(element);
@@ -63,7 +61,7 @@ export function Signal({ ports, online, lane, active }: RootState) {
             motion.removeEventListener('change', playback);
             document.removeEventListener('visibilitychange', playback);
         };
-    }, [ports, online, lane, active, canPlay, paused]);
+    }, [sourceX, online, lane, active, canPlay, paused]);
 
     const label = paused ? 'Animation fortsetzen' : 'Animation pausieren';
     return (

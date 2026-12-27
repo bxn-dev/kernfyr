@@ -135,8 +135,18 @@
     }
     .routing .route-signal {
         position: relative;
+        display: flex;
+        flex-direction: column;
         height: clamp(10rem, 23vh, 16rem);
         background: #040809;
+    }
+    .routing .signal {
+        min-height: 0;
+    }
+    .signal-source {
+        justify-content: center;
+        padding: 0.4rem 1rem;
+        white-space: nowrap;
     }
     .signal-motion {
         position: absolute;
