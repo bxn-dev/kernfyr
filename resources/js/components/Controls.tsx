@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useId, useRef, type ReactNode } from 'react';
+import { createContext, useContext, useId, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { Icon, type SymbolName } from './Icon';
 
 export const productName = 'Kernfyr';
@@ -24,6 +24,8 @@ export function SkipLink({ to, children }: { to: string; children: string }) {
                 event.preventDefault();
                 target.tabIndex = -1;
                 target.focus();
+                // Focusing a long list can put its first rows above the viewport.
+                if (target.getBoundingClientRect().top < 0) target.scrollIntoView({ block: 'start' });
             }}
         >
             {children}
@@ -106,7 +108,8 @@ export function ConnectionWarning() {
 export function Dialog({ title, children, close }: { title: string; children: ReactNode; close: () => void }) {
     const label = useId();
     const ref = useRef<HTMLDialogElement>(null);
-    useEffect(() => {
+    // Close before React detaches the dialog so the browser restores focus.
+    useLayoutEffect(() => {
         const dialog = ref.current!;
         dialog.showModal();
         return () => dialog.close();

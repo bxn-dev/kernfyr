@@ -2,6 +2,7 @@
 @import './docker.css';
 @import './operations.css';
 @import './overview.css';
+@import './inventory.css';
 @import './jobs.css';
 @source '../js';
 
@@ -624,6 +625,18 @@
             text-decoration: underline;
         }
     }
+    @media (62rem < width < 74rem) {
+        .home {
+            padding-right: 0.6rem;
+        }
+        .masthead nav,
+        .masthead nav a {
+            gap: 0.35rem;
+        }
+        .masthead nav a {
+            padding-inline: 0.32rem;
+        }
+    }
     @media (max-width: 62rem) {
         .masthead {
             flex-wrap: wrap;
@@ -706,6 +719,16 @@
         }
         :root {
             --header: 7.4rem;
+        }
+    }
+    @media (max-width: 22rem) {
+        .masthead nav {
+            margin-inline: -0.5rem;
+            width: calc(100% + 1rem);
+            gap: 0;
+        }
+        .masthead nav a {
+            padding-inline: 0;
         }
     }
 }

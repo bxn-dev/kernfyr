@@ -1,6 +1,6 @@
 import { Link } from '@inertiajs/react';
 import { useLayoutEffect, useRef, useState } from 'react';
-import { busy, containers, current, matches, name, proposals, sorted } from '@/fleet';
+import { busy, containers, current, matches, matchesStack, name, proposals, sorted } from '@/fleet';
 import type { Stack, Target } from '@/types/fleet';
 import { stackPath } from './Compose';
 import { revealSelection } from './Controls';
@@ -26,11 +26,7 @@ export function useDockerMap(targets: Target[], search: string) {
     const term = search.trim().toLowerCase();
     const machines = map.machines.flatMap((machine) => {
         if (matches(machine.target, term)) return [machine];
-        const stacks = machine.stacks.filter(
-            (s) =>
-                s.name.toLowerCase().includes(term) ||
-                s.services.some((service) => `${service.name} ${service.image}`.toLowerCase().includes(term)),
-        );
+        const stacks = machine.stacks.filter((s) => matchesStack(s, term));
         return stacks.length ? [{ ...machine, stacks }] : [];
     });
     const stackCount = map.machines.reduce((count, m) => count + m.total, 0);

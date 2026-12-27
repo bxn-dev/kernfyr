@@ -16,6 +16,7 @@ import type { Fleet, Run } from '@/types/fleet';
 const navigation = [
     ['Overview', '/', 'Systeme', 'monitor'],
     ['Docker', '/docker', 'Docker', 'layers'],
+    ['Inventory', '/inventar', 'Inventar', 'database'],
     ['Jobs', '/jobs', 'Jobs', 'jobs'],
     ['History', '/verlauf', 'Verlauf', 'clock'],
     ['Settings', '/einstellungen', 'Einstellungen', 'settings'],

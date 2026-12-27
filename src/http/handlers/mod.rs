@@ -7,6 +7,14 @@ pub mod docker;
 pub mod history;
 pub mod systems;
 
+pub mod inventory {
+    use super::*;
+
+    pub async fn index(fleet: Inject<Fleet>, request: Request) -> Page {
+        page("Inventory", fleet, request, Props::new()).await
+    }
+}
+
 pub mod jobs {
     use super::*;
 

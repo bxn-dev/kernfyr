@@ -101,6 +101,11 @@ Automatic Compose updates require running services, matching local Compose
 files and images that can be pulled anonymously. Builds and digest pins are
 not supported. Floating tags such as `latest` can cross major versions.
 
+Under **Inventar** (`/inventar`), search installed APT packages and Compose
+stacks across systems. For example, search for `openssl` and expand it to see
+where it is installed. The inventory shows the last reported data, including
+for offline systems. It does not scan or change systems.
+
 Under **Jobs**, choose APT packages and Docker services separately, run jobs
 manually, daily or weekly, and follow their results. A **Vorabtest** requires
 a custom group: the first reachable, eligible system runs the job, and the

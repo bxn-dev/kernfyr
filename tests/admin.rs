@@ -37,7 +37,14 @@ fn application() -> Application {
 
 #[laravel::test(app = application)]
 async fn web_login_checks_confirmation_and_revokes_page_access_on_logout(app: Application) {
-    for path in ["/", "/docker", "/jobs", "/einstellungen", "/verlauf"] {
+    for path in [
+        "/",
+        "/docker",
+        "/inventar",
+        "/jobs",
+        "/einstellungen",
+        "/verlauf",
+    ] {
         app.get(path).await.assert_redirect_to("/anmelden");
     }
     let login = app.get("/anmelden").await;
@@ -110,6 +117,7 @@ async fn pages_expose_the_right_snapshot_and_only_reload_changes(app: Applicatio
         ("/systeme/test/laeufe", "Overview"),
         ("/docker", "Docker"),
         ("/docker/test/edge", "Docker"),
+        ("/inventar", "Inventory"),
         ("/einstellungen", "Settings"),
         ("/jobs", "Jobs"),
         ("/verlauf", "History"),

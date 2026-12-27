@@ -36,6 +36,13 @@ export function projects(target: Target) {
     return target.report.state.compose?.projects ?? [];
 }
 
+export function matchesStack(stack: Stack, term: string) {
+    return (
+        stack.name.toLowerCase().includes(term) ||
+        stack.services.some((service) => `${service.name} ${service.image}`.toLowerCase().includes(term))
+    );
+}
+
 export function containers(stack: Stack) {
     let running = 0;
     let count = 0;

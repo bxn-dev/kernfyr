@@ -1,0 +1,147 @@
+@layer components {
+    .inventory {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: auto minmax(20rem, 1fr);
+        height: calc(100dvh - var(--header));
+    }
+    .inventory-filters {
+        max-width: 100%;
+    }
+    .inventory .inventory-filters .search {
+        width: 18rem;
+    }
+    .inventory-filters select {
+        width: 14rem;
+        margin: 0;
+        min-height: 2.4rem;
+        font-size: 0.94rem;
+    }
+    .catalogs {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .catalogs section {
+        overflow: auto;
+        scrollbar-width: thin;
+        scrollbar-color: #384348 var(--surface);
+        scroll-padding-top: 4.5rem;
+    }
+    .catalogs section + section {
+        border-left: 1px solid var(--color-line);
+    }
+    .inventory-heading {
+        position: sticky;
+        top: 0;
+        z-index: 1;
+        padding: 0.9rem var(--pad);
+        background: var(--surface);
+        border-bottom: 1px solid var(--color-line);
+    }
+    .inventory-heading small {
+        font-weight: 400;
+    }
+    .inventory-heading h2 svg {
+        color: var(--color-accent);
+    }
+    #stacks .inventory-heading h2 svg {
+        color: #5acef6;
+    }
+    .inventory-heading button {
+        margin-right: -0.68rem;
+    }
+    .catalogs [aria-expanded='true'] svg {
+        rotate: 90deg;
+    }
+    .inventory-row {
+        display: flex;
+        align-items: center;
+        gap: 0.8rem;
+        width: 100%;
+        border: 0;
+        border-bottom: 1px solid var(--color-line);
+        border-radius: 0;
+        background: transparent;
+        padding: 0.83rem var(--pad);
+        font-size: 1rem;
+        font-weight: 400;
+        text-align: left;
+        outline-offset: -3px;
+    }
+    .inventory-row > :first-child {
+        flex: 1;
+        min-width: 0;
+    }
+    .inventory-row > :nth-child(2) {
+        max-width: 47%;
+    }
+    .inventory-row > svg {
+        color: var(--color-muted);
+    }
+    .inventory-row[aria-expanded='true'],
+    .inventory-row:focus-visible {
+        background: var(--layer);
+    }
+    .inventory-systems {
+        box-shadow: inset 2px 0 var(--color-accent);
+        background: var(--surface);
+    }
+    .catalogs .dialog-body {
+        padding: 0;
+        gap: 0;
+    }
+    .catalogs .more {
+        width: 100%;
+        margin-block: 0.75rem;
+    }
+    .catalogs section > p {
+        padding: 1.5rem var(--pad);
+    }
+    @media (hover: hover) {
+        .inventory-row:hover {
+            background: var(--layer);
+        }
+        .inventory-row:hover > svg {
+            color: var(--color-accent);
+        }
+    }
+    @media (max-width: 48rem) {
+        .inventory {
+            height: auto;
+        }
+        .inventory-filters {
+            order: 1;
+            width: 100%;
+            flex-wrap: wrap;
+        }
+        .inventory-filters .search {
+            flex: 2 0 min(18rem, 100%);
+        }
+        .inventory-filters select {
+            flex: 1 0 11rem;
+            font-size: 1rem;
+        }
+        .catalogs {
+            display: block;
+        }
+        .catalogs section {
+            overflow: visible;
+        }
+        .catalogs section + section {
+            border-left: 0;
+        }
+        .inventory .skip {
+            position: static;
+            background: none;
+            color: #5acef6;
+            font-size: 0.9rem;
+            padding: 0.55rem 0;
+        }
+        .inventory-heading {
+            padding-block: 0.45rem;
+        }
+        .inventory-row {
+            gap: 0.55rem;
+        }
+    }
+}

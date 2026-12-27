@@ -1,7 +1,7 @@
 use laravel::http::File;
 use laravel::prelude::*;
 
-use crate::http::handlers::{docker, history, jobs, settings, systems};
+use crate::http::handlers::{docker, history, inventory, jobs, settings, systems};
 use crate::{auth, fleet};
 
 pub fn routes(route: &mut Router) {
@@ -17,6 +17,7 @@ pub fn routes(route: &mut Router) {
         route.post("/systeme/{id}/auftraege", fleet::dispatch);
         route.post("/systeme/{id}/stacks", fleet::deploy);
         route.get("/docker/{id?}/{project?}", docker::index);
+        route.get("/inventar", inventory::index);
         route.get("/jobs", jobs::index);
         route.get("/einstellungen", settings::show);
         route.post("/automatisierung", fleet::planner::edit);
