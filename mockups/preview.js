@@ -41,9 +41,45 @@ const systems = [
 const designs = [...document.querySelectorAll('nav a')];
 const hosts = [...document.querySelectorAll('.hosts button')];
 const areas = [...document.querySelectorAll('.areas button')];
+const motion = document.querySelector('.motion');
 const stacked = matchMedia('(max-width: 900px)');
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 let host = 0;
 let area = 0;
+let paused = reducedMotion.matches;
+let tree;
+let paint;
+let frame;
+let previous;
+let clock = 0;
+let selectedAt = 0;
+
+function animate(now) {
+    if (previous !== undefined) clock += Math.min(now - previous, 80) / 1000;
+    previous = now;
+    paint(clock, clock - selectedAt);
+    frame = requestAnimationFrame(animate);
+}
+
+function syncMotion() {
+    cancelAnimationFrame(frame);
+    previous = undefined;
+    motion.hidden = !systems[host].packages;
+    motion.classList.toggle('paused', paused);
+    motion.title = paused ? 'Animation abspielen' : 'Animation anhalten';
+    motion.setAttribute('aria-label', motion.title);
+    if (!motion.hidden && !paused && !document.hidden) frame = requestAnimationFrame(animate);
+}
+
+motion.onclick = () => {
+    paused = !paused;
+    syncMotion();
+};
+reducedMotion.addEventListener('change', () => {
+    paused = reducedMotion.matches;
+    syncMotion();
+});
+document.addEventListener('visibilitychange', syncMotion);
 
 function table(labels, rows) {
     const header = labels.map((label) => `<th>${label}</th>`).join('');
@@ -64,7 +100,7 @@ function table(labels, rows) {
     return `<table><thead><tr>${header}</tr></thead><tbody>${body}</tbody></table>`;
 }
 
-function showSelection() {
+function showDetails() {
     const system = systems[host];
     const online = Boolean(system.packages);
     const name = hosts[host].querySelector('strong').textContent;
@@ -106,7 +142,21 @@ function showSelection() {
             <small>${online ? 'Geprüft' : 'Letzter Kontakt'}: ${system.time}</small>
         </div>
         <div>${details}</div>`;
-    showDesign();
+}
+
+function showRoute() {
+    paint = tree(host, area);
+    paint(clock, clock - selectedAt);
+    syncMotion();
+}
+
+function select(nextHost, nextArea) {
+    if (nextHost === host && nextArea === area) return;
+    host = nextHost;
+    area = nextArea;
+    selectedAt = clock;
+    showDetails();
+    showRoute();
 }
 
 function showDesign() {
@@ -116,23 +166,14 @@ function showDesign() {
         else link.removeAttribute('aria-current');
     }
     document.title = `Kernfyr · ${active.textContent}`;
-    window.drawTree(active.hash.slice(1), host, area, stacked.matches);
+    const design = active.hash.slice(1);
+    document.documentElement.dataset.design = design;
+    tree = window.createTree(design, stacked.matches);
+    showRoute();
 }
 
-hosts.forEach(
-    (button, i) =>
-        (button.onclick = () => {
-            host = i;
-            showSelection();
-        }),
-);
-areas.forEach(
-    (button, i) =>
-        (button.onclick = () => {
-            area = i;
-            showSelection();
-        }),
-);
+hosts.forEach((button, i) => (button.onclick = () => select(i, area)));
+areas.forEach((button, i) => (button.onclick = () => select(host, i)));
 window.addEventListener('hashchange', showDesign);
 stacked.addEventListener('change', showDesign);
 window.addEventListener('keydown', (event) => {
@@ -142,4 +183,5 @@ window.addEventListener('keydown', (event) => {
         location.hash = design.hash;
     }
 });
-showSelection();
+showDetails();
+showDesign();

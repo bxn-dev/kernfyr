@@ -1,5 +1,5 @@
-// One still drawing per selection, centred on the meeting point of all eight paths.
-window.drawTree = function (design, host, area, stacked) {
+// Engrave once per design and layout. A selection only repaints the two active cables.
+window.createTree = function (design, stacked) {
     const canvas = document.querySelector('canvas');
     const width = stacked ? 1200 : 1600;
     if (canvas.width !== width) canvas.width = width;
@@ -16,12 +16,16 @@ window.drawTree = function (design, host, area, stacked) {
     const fire = '#ff5325';
     const gold = '#ffb061';
     const ice = '#add8dd';
+    const energy = design === 'eisrune' ? '#168aff' : fire;
+    const spark = design === 'eisrune' ? '#93faff' : '#ffde8a';
+    const layers = [];
+    let sky;
 
     function stroke(path, color, width = 1, opacity = 1) {
         ctx.strokeStyle = color;
         ctx.lineWidth = width;
         ctx.globalAlpha = opacity;
-        ctx.stroke(new Path2D(path));
+        ctx.stroke(typeof path === 'string' ? new Path2D(path) : path);
     }
 
     function disc(x, y, radius, color, opacity = 1) {
@@ -59,35 +63,66 @@ window.drawTree = function (design, host, area, stacked) {
         ctx.stroke();
     }
 
-    function ticks(radius, count, color, opacity) {
-        ctx.save();
+    function ticks(radius, count) {
+        const path = new Path2D();
         for (let i = 0; i < count; i++) {
             const length = i % 12 === 0 ? 11 : i % 3 === 0 ? 5 : 2;
-            stroke(`M0 ${radius}v${length}`, color, 0.7, opacity);
-            ctx.rotate(tau / count);
+            const x = Math.cos((i * tau) / count);
+            const y = Math.sin((i * tau) / count);
+            path.moveTo(x * radius, y * radius);
+            path.lineTo(x * (radius + length), y * (radius + length));
         }
-        ctx.restore();
+        return path;
+    }
+
+    // Keep the engraving above and below each set of cables in its original drawing order.
+    function snapshot() {
+        const image = document.createElement('canvas');
+        image.width = width;
+        image.height = canvas.height;
+        image.getContext('2d').drawImage(canvas, 0, 0);
+        ctx.clearRect(-400, -200, 800, 400);
+        return () => {
+            ctx.globalAlpha = 1;
+            ctx.drawImage(image, -width / 4, -200, width / 2, 400);
+        };
+    }
+
+    // Follow the same mirrored paths as the cables. Only the ice rune has sharp corners.
+    function sample(path) {
+        const guide = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        guide.setAttribute('d', path);
+        const length = guide.getTotalLength();
+        const steps = Math.ceil(length / (design === 'eisrune' ? 1 : 5));
+        const matrix = ctx.getTransform();
+        return Array.from({ length: steps + 1 }, (_, i) => {
+            const point = matrix.transformPoint(guide.getPointAtLength((length * i) / steps));
+            return { x: (point.x - width / 2) / 2, y: (point.y - 400) / 2 };
+        });
     }
 
     // Narrow screens put hosts above the tree and destinations below it.
     function routes(draw) {
-        for (const [direction, selection] of [
-            [-1, host],
-            [1, area],
-        ]) {
+        function cable(direction, index, line) {
             ctx.save();
             if (stacked) ctx.transform(0, direction, 1, 0, 0, 0);
             else ctx.scale(direction, 1);
-            for (const i of [0, 1, 2, 3]) {
-                if (i !== selection) draw(i * 100 - 150, false, direction);
-            }
-            draw(selection * 100 - 150, true, direction);
+            // The ring's inner ribbons are drawn after its outer cables.
+            draw(index * 100 - 150, line ? (path) => line.unshift(...sample(path)) : null, direction);
             ctx.restore();
         }
+        for (const side of [-1, 1]) {
+            for (let i = 0; i < 4; i++) cable(side, i);
+        }
+        layers.push(snapshot(), (host, area, inbound, outbound) => {
+            cable(-1, host, inbound);
+            cable(1, area, outbound);
+        });
     }
 
     function strands(curve, active, color) {
         if (active) {
+            active(curve(-0.15));
             stroke(curve(0), fire, 19, 0.07);
             stroke(curve(0), fire, 9, 0.18);
         }
@@ -99,11 +134,13 @@ window.drawTree = function (design, host, area, stacked) {
     }
 
     function weltesche() {
+        const branches = [];
+        const buds = [];
         glow(0, -40, 293, '#d0632e', 0.13);
         stars('#ffa951');
         ring(161, gold, 0.7, 0.37);
         ring(165, gold, 0.5, 0.28);
-        ticks(167, 240, gold, 0.43);
+        stroke(ticks(167, 240), gold, 0.7, 0.43);
         ring(185, gold, 0.6, 0.18);
 
         routes((y, active) => {
@@ -135,6 +172,7 @@ window.drawTree = function (design, host, area, stacked) {
                 if (!root && random() < 0.25) {
                     glow(endX, endY, 8, fire, 0.32);
                     disc(endX, endY, 0.5 + random(), gold, 0.88);
+                    if (Math.sin(endX + endY) > 0.7) buds.push([Math.sign(ctx.getTransform().a) * endX, -endY]);
                 }
                 return;
             }
@@ -173,6 +211,7 @@ window.drawTree = function (design, host, area, stacked) {
                     const path = (t) => `M${t * 7 + twist * 0.42} 0
                         C${twist + t * 10} ${fork * 0.55} ${-twist + t * 11} ${fork * 0.65} ${12 + t * 8} ${fork}
                         S${endX * 0.55 + t * 23} ${endY - t * 11} ${endX} ${endY}`;
+                    branches.push({ path: new Path2D(path(0)), transform: ctx.getTransform(), root });
                     stroke(path(0), '#170b08', 8);
                     for (let i = 0; i < 16; i++) {
                         stroke(path(spread(1)), i % 4 ? '#cf6f3a' : '#ffcc80', 0.45 + random(), 0.25 + random() * 0.52);
@@ -187,9 +226,44 @@ window.drawTree = function (design, host, area, stacked) {
         stroke('M0 -16 10 0 0 16 -10 0Z', gold, 1.5);
         glow(0, 0, 14, fire, 0.94);
         stroke('M0 -6 3 0 0 6 -3 0Z', '#ffe4a0', 2.5);
+
+        const embers = Array.from({ length: 68 }, () => ({
+            x: spread(305),
+            y: spread(180) + 60,
+            life: 3 + random() * 5,
+            size: 0.6 + random() * 1.1,
+        }));
+        return (time) => {
+            // Sap climbs from the roots into the crown. Each branch has its own rhythm.
+            ctx.save();
+            ctx.setLineDash([17, 246]);
+            branches.forEach(({ path, transform, root }, i) => {
+                ctx.setTransform(transform);
+                ctx.lineDashOffset = (root ? 1 : -1) * time * (48 + (i % 5) * 6) + i * 73;
+                stroke(path, gold, 3.5, 0.23);
+                stroke(path, '#ffe6ad', 1, 0.95);
+            });
+            ctx.restore();
+            buds.forEach(([x, y], i) => {
+                const light = (0.5 + 0.5 * Math.sin(i * 7 + time * 2.4)) ** 4;
+                if (light < 0.05) return;
+                glow(x, y, 13, fire, light * 0.68);
+                disc(x, y, 1.6, '#fff0bd', light);
+            });
+            embers.forEach((ember, i) => {
+                const age = (time / ember.life + i * 0.63) % 1;
+                const x = ember.x + 10 * Math.sin(age * 5 + i) + 16 * age;
+                const y = ember.y - 118 * age;
+                const light = Math.sin(age * Math.PI) ** 2;
+                glow(x, y, ember.size * 6, fire, light * 0.72);
+                disc(x, y, ember.size, spark, light);
+            });
+        };
     }
 
     function wurzelstrom() {
+        const streams = [];
+        const rings = [];
         glow(0, 0, 290, '#51798b', 0.18);
         stars('#b4c6bc');
 
@@ -241,13 +315,22 @@ window.drawTree = function (design, host, area, stacked) {
             const outer = Math.abs(y) === 150;
             const weave = side * v * 13;
             const arch = outer ? 55 : 36;
-            const end = (t, bend = 0) => `S${outer ? 193 : 184} ${y * 0.72 + weave + t * 16 + bend}
-                253 ${y * 0.76 + weave * 0.6 + t * 14} S307 ${y - weave * 0.6 + t * 15} 400 ${y + t * 6}`;
-            for (let i = 0; i < 50; i++) {
-                const t = (i - 25) * 0.09;
-                const channel = `M0 ${v * (arch + t * 8)} C56 ${v * (arch + t * 7)} 63 ${v * (8 + t * 14)}
-                    119 ${v * (30 + weave * 0.5 + t * 10)} ${end(t, 32 * Math.sin(i * 17 + side * y))}`;
-                stroke(channel, i % 4 ? ice : '#faf2dd', 0.7, 0.19 + 0.12 * Math.cos(i * 13 + y));
+            const end = (t, bend = 0, sway = 0) => `S${outer ? 193 : 184} ${y * 0.72 + weave + t * 16 + bend}
+                253 ${y * 0.76 + weave * 0.6 + t * 14 + sway} S307 ${y - weave * 0.6 + t * 15 - sway} 400 ${y + t * 6}`;
+            const channel = (
+                t,
+                bend,
+                sway = 0,
+            ) => `M0 ${v * (arch + t * 8)} C56 ${v * (arch + t * 7)} 63 ${v * (8 + t * 14) + sway}
+                119 ${v * (30 + weave * 0.5 + t * 10) - sway} ${end(t, bend, sway)}`;
+            if (!active) {
+                for (let i = 0; i < 50; i++) {
+                    if (i % 5 === 0) continue;
+                    const t = (i - 25) * 0.09;
+                    const path = channel(t, 32 * Math.sin(i * 17 + side * y));
+                    stroke(path, i % 4 ? ice : '#faf2dd', 0.7, 0.19 + 0.12 * Math.cos(i * 13 + y));
+                }
+                streams.push({ channel, side, y, transform: ctx.getTransform() });
             }
             strands(
                 (t) => `M0 ${t * 3} C41 ${t * 3} 63 ${v * 8 + t * 14}
@@ -270,13 +353,36 @@ window.drawTree = function (design, host, area, stacked) {
                 const y = Math.sin(a) * radius * wobble;
                 grain += `${n ? 'L' : 'M'}${x} ${y}`;
             }
-            stroke(grain, i % 3 ? gold : fire, 0.7, 0.25 + random() * 0.4);
+            const ring = new Path2D(grain);
+            rings.unshift(ring);
+            stroke(ring, i % 3 ? gold : fire, 0.7, 0.25 + random() * 0.4);
         }
         glow(0, 0, 80, fire, 0.46);
         glow(0, 0, 24, fire, 0.78);
         stroke('M-16 0 0 -7 16 0 0 7Z', '#ffbd6b', 1.4);
         disc(0, 0, 3.5, '#fff3bb');
         ctx.restore();
+
+        return (time) => {
+            ctx.save();
+            for (const { channel, side, y, transform } of streams) {
+                ctx.setTransform(transform);
+                for (let i = 0; i < 10; i++) {
+                    const phase = side * time * 1.55 + i * 0.47 + y;
+                    const bend = 35 * Math.sin(phase);
+                    const sway = 14 * Math.cos(phase + side * 0.7);
+                    stroke(channel((i - 5) * 0.42, bend, sway), ice, 0.8, 0.28 + 0.16 * Math.cos(phase));
+                }
+            }
+            ctx.restore();
+            ctx.save();
+            if (stacked) ctx.rotate(Math.PI / 2);
+            rings.forEach((ring, i) => {
+                const light = (0.5 + 0.5 * Math.cos(time * 3 - i * 0.32)) ** 5;
+                if (light > 0.05) stroke(ring, gold, 1, light * (1 - i / rings.length) * 0.86);
+            });
+            ctx.restore();
+        };
     }
 
     function weltenring() {
@@ -296,7 +402,8 @@ window.drawTree = function (design, host, area, stacked) {
         glow(0, 0, 340, '#b6905c', 0.14);
         stars(brass);
         for (const r of [214, 224, 276, 280, 343]) ring(r, brass, 0.7, 0.18);
-        ticks(216, 192, brass, 0.3);
+        const outerScale = ticks(216, 192);
+        const innerScale = ticks(187, 192);
 
         function socket(y) {
             const a = (y / 400) * Math.PI;
@@ -312,10 +419,12 @@ window.drawTree = function (design, host, area, stacked) {
                 );
                 return;
             }
-            for (const edge of [-1, 1]) {
-                for (let i = 0; i < 13; i++) {
-                    const k = edge * (10 + i * 1.8);
-                    stroke(`M${x} ${h} C208 ${h + k} 290 ${y - k * 0.9} 400 ${y + edge * 7}`, brass, 0.7, 0.26);
+            if (!active) {
+                for (const edge of [-1, 1]) {
+                    for (let i = 0; i < 13; i++) {
+                        const k = edge * (10 + i * 1.8);
+                        stroke(`M${x} ${h} C208 ${h + k} 290 ${y - k * 0.9} 400 ${y + edge * 7}`, brass, 0.7, 0.26);
+                    }
                 }
             }
             strands((t) => `M${x} ${h} C220 ${h + t * 8} 288 ${y + t * 15} 400 ${y + t * 6}`, active, brass);
@@ -324,9 +433,9 @@ window.drawTree = function (design, host, area, stacked) {
         disc(0, 0, 183, '#080908');
         glow(0, 0, 154, '#7b4724', 0.25);
         for (const r of [139, 144, 148, 181, 184]) ring(r, metal, r === 144 ? 3 : 1, 0.84);
-        ticks(187, 192, brass, 0.63);
 
         // Two interlaced bands, with eight settings and a ninth light at the heart.
+        const bands = [];
         for (const twist of [-1, 1]) {
             let band = '';
             for (let i = 0; i <= 960; i++) {
@@ -334,9 +443,11 @@ window.drawTree = function (design, host, area, stacked) {
                 const r = rim + twist * Math.cos(a * 24) * 10;
                 band += `${i ? 'L' : 'M'}${r * Math.cos(a)} ${r * Math.sin(a)}`;
             }
-            stroke(band, shadow, 8);
-            stroke(band, metal, 4.5);
-            stroke(band, shadow, 1.7);
+            const path = new Path2D(band);
+            bands.push(path);
+            stroke(path, shadow, 8);
+            stroke(path, metal, 4.5);
+            stroke(path, shadow, 1.7);
         }
 
         function ribbon(path, width, active = false) {
@@ -368,9 +479,10 @@ window.drawTree = function (design, host, area, stacked) {
             ctx.save();
             ctx.scale(1, Math.sign(y));
             const path = outer
-                ? `M-16 0 C-16 27 38 35 38 59 S78 97 ${x} ${Math.abs(h)}`
-                : `M16 0 C16 45 76 17 96 40 Q121 67 ${x} ${Math.abs(h)}`;
-            ribbon(path, outer ? 12 : 9, active);
+                ? `-16 0 C-16 27 38 35 38 59 S78 97 ${x} ${Math.abs(h)}`
+                : `16 0 C16 45 76 17 96 40 Q121 67 ${x} ${Math.abs(h)}`;
+            if (active) active(`M0 0 L${path}`);
+            ribbon(`M${path}`, outer ? 12 : 9, active);
             ctx.restore();
             disc(x, h, 15, shadow);
             disc(x, h, 12, active ? gold : brass);
@@ -382,45 +494,107 @@ window.drawTree = function (design, host, area, stacked) {
         ribbon('M0 -29 17 0 0 29 -17 0Z', 7);
         stroke('M0 -12 6 0 0 12 -6 0Z', '#ffbe6c', 2);
         disc(0, 0, 2.5, '#fff3bb');
+
+        const mark = new Path2D('M0 -182 3 -190 0 -196 -3 -190Z');
+        const braid = new Path2D();
+        braid.arc(0, 0, rim + 16, 0, tau);
+        for (let i = 0; i < 8; i++) {
+            const [x, y] = socket(50 + i * 100);
+            braid.moveTo(x + 15, y);
+            braid.arc(x, y, 15, 0, tau);
+        }
+        return (time) => {
+            ctx.save();
+            ctx.rotate(-time * 0.046);
+            stroke(outerScale, brass, 0.8, 0.38);
+            ctx.rotate(time * 0.14);
+            stroke(innerScale, brass, 0.85, 0.7);
+            for (let i = 0; i < 8; i++) {
+                stroke(mark, metal, 1.4);
+                disc(0, -190, 1.4, spark);
+                ctx.rotate(tau / 8);
+            }
+            ctx.restore();
+
+            // A narrow reflection moves over the interwoven metal, not the fixed sockets.
+            const x = 170 * Math.cos(time * 0.42);
+            const y = 170 * Math.sin(time * 0.42);
+            const sheen = ctx.createLinearGradient(-x, -y, x, y);
+            sheen.addColorStop(0.35, '#fff3ca00');
+            sheen.addColorStop(0.5, '#fff3ca');
+            sheen.addColorStop(0.65, '#fff3ca00');
+            ctx.save();
+            ctx.clip(braid, 'evenodd');
+            for (const band of bands) stroke(band, sheen, 3.8, 0.75);
+            ctx.restore();
+        };
     }
 
     function eisrune() {
-        const frost = '#78dacf';
-        const fjord = '#0a191e';
-        glow(0, -20, 350, '#226f82', 0.32);
-        stars('#a5d7de');
+        const frost = '#77cbff';
+        const tips = [];
+        glow(0, -20, 385, '#186bdf', 0.28);
+        stars('#d2eeff');
 
-        // A curtain of northern lights behind the ridge, reflected in the water.
-        for (let x = -400; x < 400; x++) {
-            const wave = Math.sin(x * 0.021) * 28 + Math.cos(x * 0.033) * 13;
-            const bottom = -81 + wave - Math.cos(x * 0.014) * 32;
-            const light = ctx.createLinearGradient(x, bottom, x, bottom - 110);
-            light.addColorStop(0, '#74f6c300');
-            light.addColorStop(0.12, '#74f6c3');
-            light.addColorStop(1, '#2787d000');
-            stroke(`M${x} ${bottom} l-18 -120`, light, 1, 0.02 + random() * 0.1);
+        // Paint the fine vertical rays only once, then drift the two veils independently.
+        function aurora(color, tint, phase) {
+            const veil = document.createElement('canvas');
+            veil.width = 1200;
+            veil.height = 260;
+            const pen = veil.getContext('2d');
+            const beam = pen.createLinearGradient(0, 0, 0, -150);
+            beam.addColorStop(0, color + '00');
+            beam.addColorStop(0.1, color);
+            beam.addColorStop(0.42, tint + '99');
+            beam.addColorStop(1, tint + '00');
+            pen.fillStyle = beam;
+            for (let x = 0; x < veil.width; x++) {
+                const fold = Math.sin(x * 0.02 + phase) * 29 + Math.cos(x * 0.036) * 11;
+                const bottom = 164 + fold - Math.cos(x * 0.011 + phase) * 24;
+                pen.setTransform(1, 0, 0.16, 1, x, bottom);
+                pen.globalAlpha = (0.32 + random() * 0.48) * (0.7 + 0.3 * Math.sin(x * 0.049));
+                pen.fillRect(0, -150, 1.4, 150);
+            }
+            return veil;
         }
+        const veils = [aurora('#3694ff', '#555aff', 2.7), aurora('#39ffed', '#198aff', 0)];
+        sky = (time) => {
+            veils.forEach((veil, i) => {
+                const phase = time * (i ? 0.28 : 0.19) + i * 2;
+                const x = -600 + Math.sin(phase) * 108;
+                const height = 265 + 35 * Math.cos(phase * 1.7);
+                const opacity = (i ? 0.55 : 0.82) + 0.12 * Math.sin(phase * 2);
+                ctx.save();
+                ctx.globalAlpha = opacity;
+                ctx.drawImage(veil, x, -height, veil.width, height);
+                ctx.translate(0, 36);
+                ctx.scale(1, -0.72);
+                ctx.globalAlpha = opacity * 0.36;
+                ctx.drawImage(veil, x, -height, veil.width, height);
+                ctx.restore();
+            });
+        };
 
         for (const [level, tint] of [
-            [-12, '#11303a'],
-            [9, fjord],
+            [-12, '#0f3561'],
+            [9, '#08192e'],
         ]) {
             let h = level;
             for (let x = -400; x < 400; x++) {
                 const ridge = level - Math.abs(x) * 0.17 - 16 * Math.sin(x * 0.048 + level) - 8 * Math.cos(x * 0.073);
                 h += (ridge - h) * 0.1 + spread(2.6);
                 stroke(`M${x} ${h} V20`, tint, 1.5);
-                stroke(`M${x} ${h} v${random() * 5}`, ice, 1, 0.23);
+                stroke(`M${x} ${h} v${random() * 5}`, frost, 1, 0.34);
                 stroke(`M${x} 21 V${42 - h}`, tint, 1.4, 0.45);
             }
         }
         for (let i = 0; i < 520; i++) {
             const d = random() ** 2;
-            stroke(`M${spread(400)} ${21 + d * 165} h${random() * 34}`, ice, 0.7, 0.22 * (1 - d));
+            stroke(`M${spread(400)} ${21 + d * 165} h${random() * 34}`, frost, 0.7, 0.22 * (1 - d));
         }
 
         function crystal(path, width = 2) {
-            stroke(path, '#040d11', width + 4);
+            stroke(path, '#031026', width + 4);
             stroke(path, frost, width, 0.86);
             stroke(path, '#ddfdfa', 0.8, 0.75);
         }
@@ -446,6 +620,7 @@ window.drawTree = function (design, host, area, stacked) {
                 [87, 159],
                 [192, 95],
             ]) {
+                tips.push([x * side, y]);
                 glow(x, y, 14, frost, 0.36);
                 disc(x, y, 2.3, '#d6fcf5');
             }
@@ -456,24 +631,92 @@ window.drawTree = function (design, host, area, stacked) {
             const outer = Math.abs(y) === 150;
             const turn = stacked ? (outer ? 171 : 135) : outer ? 246 : 317;
             const port = stacked ? y * 1.5 : y;
-            const points = `M0 0 V${22 * v} L${Math.abs(y) - 22} ${port} H400`;
-            const color = active ? fire : frost;
-            stroke(points, '#050d11', 9);
-            stroke(points, color, 19, 0.07);
-            stroke(points, color, 8, 0.24);
-            stroke(points, color, 3, active ? 1 : 0.53);
-            stroke(points, active ? '#ffe4a0' : ice, 0.9, active ? 1 : 0.61);
+            const points = `M0 0 V${22 * v} L${Math.abs(y) - 22} ${port} H${stacked ? 200 : 400}`;
+            if (active) active(points);
+            const color = active ? energy : '#6594ba';
+            stroke(points, '#041125', 10);
+            stroke(points, color, 21, active ? 0.21 : 0.05);
+            stroke(points, color, 9, active ? 0.56 : 0.16);
+            stroke(points, color, 4, active ? 1 : 0.44);
+            stroke(points, active ? '#d9ffff' : frost, active ? 1.6 : 0.9, active ? 1 : 0.6);
             stroke(`M${turn - 42} ${port - 7 * v} h35 l7 ${v * 7} 7 ${-v * 7} H400`, color, 0.9, 0.7);
             glow(turn, port, 21, color, active ? 0.85 : 0.3);
-            disc(turn, port, 3.3, active ? '#ffd893' : ice);
+            disc(turn, port, 3.3, active ? '#dbffff' : frost);
         });
-        glow(0, 0, 71, '#49fff1', 0.21);
-        stroke('M0 -24 17 0 0 24 -17 0Z', '#0a1718', 17);
+        glow(0, 0, 71, energy, 0.46);
+        stroke('M0 -24 17 0 0 24 -17 0Z', '#061329', 17);
         crystal('M0 -32 23 0 0 32 -23 0Z', 2);
-        glow(0, 0, 26, fire, 0.82);
-        stroke('M0 -15 10 0 0 15 -10 0Z', '#ffbe6c', 2);
-        disc(0, 0, 3, '#fff3bb');
+        glow(0, 0, 26, energy, 0.92);
+        stroke('M0 -15 10 0 0 15 -10 0Z', spark, 2);
+        disc(0, 0, 3, '#f4ffff');
+
+        const ripples = Array.from({ length: 142 }, () => [spread(400), 22 + random() ** 2 * 146, 4 + random() * 26]);
+        return (time) => {
+            ripples.forEach(([x, y, length], i) => {
+                const wave = Math.sin(time * 2 + i * 4.7);
+                const light = (0.5 + 0.5 * Math.cos(time * 2.5 + i * 0.26)) ** 3;
+                if (light > 0.05) stroke(`M${x + 6 * wave} ${y}h${length}`, frost, 1, light * (1 - y / 200) * 0.6);
+            });
+            tips.forEach(([x, y]) => {
+                const light = (0.5 + 0.5 * Math.cos(time * 2.6 - Math.abs(x) * 0.03 - y * 0.022)) ** 5;
+                glow(x, y, 22, energy, light * 0.95);
+                disc(x, y, 2.6, '#eaffff', light);
+            });
+        };
     }
 
-    ({ weltesche, wurzelstrom, weltenring, eisrune })[design]();
+    const animate = { weltesche, wurzelstrom, weltenring, eisrune }[design]();
+    layers.push(snapshot());
+
+    function signal(route, core, elapsed) {
+        const tail = Math.round(route.length * 0.11);
+        const position = ((elapsed % 2.8) / 2.42) * route.length;
+        const head = Math.floor(position);
+        const arrival = Math.max(0, 1 - Math.abs(position - core) / tail);
+        if (arrival > 0) {
+            glow(0, 0, 34 + 32 * arrival, energy, arrival * 0.65);
+            glow(0, 0, 12 + 15 * arrival, spark, arrival * 0.9);
+        }
+        if (position === 0 || head >= route.length + tail - 1) return;
+
+        const start = Math.max(0, head - tail);
+        const end = Math.min(head, route.length - 1);
+        const from = route[start];
+        const to = route[end];
+        const next = route[end + 1] ?? to;
+        const x = to.x + (next.x - to.x) * (position - head);
+        const y = to.y + (next.y - to.y) * (position - head);
+        const ray = ctx.createLinearGradient(from.x, from.y, x, y);
+        ray.addColorStop(0, spark + '00');
+        ray.addColorStop(0.7, spark);
+        ray.addColorStop(1, '#ffffff');
+        const trail = new Path2D();
+        trail.moveTo(from.x, from.y);
+        for (let i = start + 1; i <= end; i++) trail.lineTo(route[i].x, route[i].y);
+        trail.lineTo(x, y);
+        const light = 1 - Math.max(0, position - route.length + 1) / tail;
+        stroke(trail, ray, 10, light * 0.18);
+        stroke(trail, ray, 4, light * 0.48);
+        stroke(trail, ray, 1.8, light);
+        glow(x, y, 26, energy, light * 0.88);
+        glow(x, y, 13, spark, light);
+        disc(x, y, 3.1, '#ffffff', light);
+    }
+
+    return (host, area) => {
+        ctx.clearRect(-400, -200, 800, 400);
+        const inbound = [];
+        const outbound = [];
+        for (const layer of layers) layer(host, area, inbound, outbound);
+        const still = snapshot();
+        // Both halves were drawn outwards. Travel from the host through the core to the destination.
+        const route = [...inbound.reverse(), ...outbound];
+        return (time, elapsed) => {
+            ctx.clearRect(-400, -200, 800, 400);
+            sky?.(time);
+            still();
+            animate(time);
+            signal(route, inbound.length, elapsed);
+        };
+    };
 };
