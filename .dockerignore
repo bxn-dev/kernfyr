@@ -8,4 +8,7 @@ public/build
 public/hot
 dist
 .agents
+.github
+docs
+README.md
 beispiel-mockup.html
