@@ -1,8 +1,8 @@
 import { useForm } from '@inertiajs/react';
-import { useContext, useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { available, busy, current, jobResult, jobTitle, name, results, time } from '@/fleet';
 import type { AptPolicy, ImageChange, Outcome, Package, Removal, Target } from '@/types/fleet';
-import { Actions, Dialog, ErrorMessage, WaitingForAgent } from './Controls';
+import { Actions, Dialog, ErrorMessage } from './Controls';
 import { Icon, type SymbolName } from './Icon';
 
 type Request =
@@ -99,17 +99,10 @@ function address({ host, port }: Target) {
 
 // Only the matching, acknowledged job can advance an editor or clear a draft.
 export function usePending(target: Target, done: () => void) {
-    const setWaiting = useContext(WaitingForAgent);
     const [id, setId] = useState('');
     const [error, setError] = useState('');
     const active = current(target);
     const result = id ? jobResult(target, id) : null;
-    // Even when live updates are paused, finish the request made in this dialog.
-    useEffect(() => {
-        if (!id) return;
-        setWaiting(true);
-        return () => setWaiting(false);
-    }, [id, setWaiting]);
     useEffect(() => {
         if (!id) return;
         if (result) {

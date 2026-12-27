@@ -1,13 +1,10 @@
-import { useContext, useEffect, useRef, useState } from 'react';
-import { LivePaused } from './Controls';
+import { useEffect, useRef, useState } from 'react';
 import { Icon } from './Icon';
 import { drawRoots, type RootState } from './wurzelstrom';
 
 export function Signal({ source, horizontal, online, lane, active }: RootState) {
     const canvas = useRef<HTMLCanvasElement>(null);
     const elapsed = useRef(0);
-    const livePaused = useContext(LivePaused);
-    const canPlay = online && !livePaused;
     const [paused, setPaused] = useState(false);
 
     useEffect(() => {
@@ -23,7 +20,7 @@ export function Signal({ source, horizontal, online, lane, active }: RootState) 
             draw(elapsed.current);
         });
         resize.observe(element);
-        if (!canPlay || paused) return () => resize.disconnect();
+        if (!online || paused) return () => resize.disconnect();
 
         const motion = matchMedia('(prefers-reduced-motion: reduce)');
         let visible = false;
@@ -61,13 +58,13 @@ export function Signal({ source, horizontal, online, lane, active }: RootState) 
             motion.removeEventListener('change', playback);
             document.removeEventListener('visibilitychange', playback);
         };
-    }, [source, horizontal, online, lane, active, canPlay, paused]);
+    }, [source, horizontal, online, lane, active, paused]);
 
     const label = paused ? 'Animation fortsetzen' : 'Animation pausieren';
     return (
         <>
             <canvas ref={canvas} className="signal" aria-hidden="true" />
-            {canPlay && (
+            {online && (
                 <button
                     className="plain signal-motion"
                     type="button"

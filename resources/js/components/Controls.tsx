@@ -77,8 +77,6 @@ export function ErrorMessage({ children }: { children?: ReactNode }) {
 }
 
 export const ConnectionIssue = createContext('');
-export const LivePaused = createContext(false);
-export const WaitingForAgent = createContext<(waiting: boolean) => void>(() => {});
 
 // Keep the selection in its own scroll region without shifting the whole page.
 export function revealSelection(view: HTMLElement) {

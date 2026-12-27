@@ -1,14 +1,6 @@
 import { Link, router, usePage, usePoll } from '@inertiajs/react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import {
-    Brand,
-    ConnectionIssue,
-    ConnectionWarning,
-    LivePaused,
-    productName,
-    SkipLink,
-    WaitingForAgent,
-} from '@/components/Controls';
+import { Brand, ConnectionIssue, ConnectionWarning, productName, SkipLink } from '@/components/Controls';
 import { Icon } from '@/components/Icon';
 import { busy, jobTitle, name, results } from '@/fleet';
 import type { Fleet, Run } from '@/types/fleet';
@@ -86,8 +78,6 @@ export default function Frame({ children }: { children: ReactNode }) {
         props: { fleet },
     } = usePage<{ fleet?: Fleet }>();
     const [issue, setIssue] = useState('');
-    const [paused, setPaused] = useState(false);
-    const [waiting, setWaiting] = useState(false);
     const [visiting, setVisiting] = useState(false);
     useEffect(() => {
         const off = [
@@ -118,70 +108,38 @@ export default function Frame({ children }: { children: ReactNode }) {
     const interval = fleet?.targets.some((target) => target.online && busy(target)) ? 900 : 3500;
     return (
         <ConnectionIssue.Provider value={issue}>
-            <div className={paused ? 'paused' : undefined}>
-                {fleet && (
-                    <>
-                        <SkipLink to="content">Zum Inhalt</SkipLink>
-                        <header className="masthead">
-                            <Link href="/" className="home" aria-label={`${productName} · Systeme`}>
-                                <Brand />
-                            </Link>
-                            <nav aria-label="Hauptnavigation">
-                                {navigation.map(([page, href, label, icon]) => (
-                                    <Link key={page} href={href} aria-current={page === component ? 'page' : undefined}>
-                                        <Icon icon={icon} />
-                                        {label}
-                                    </Link>
-                                ))}
-                            </nav>
-                            <div className="toolbar">
-                                {paused && (
-                                    <button
-                                        className="plain square"
-                                        title="Daten aktualisieren"
-                                        aria-label="Daten aktualisieren"
-                                        onClick={() => router.reload()}
-                                    >
-                                        <Icon icon="reload" />
-                                    </button>
-                                )}
-                                <button
-                                    className="plain toggle-live"
-                                    aria-pressed={!paused}
-                                    aria-label="Live-Aktualisierung"
-                                    title={paused ? 'Live-Aktualisierung fortsetzen' : 'Live-Aktualisierung pausieren'}
-                                    onClick={() => {
-                                        if (paused) router.reload();
-                                        setPaused(!paused);
-                                    }}
-                                >
-                                    <i className={`dot ${!paused && !issue ? 'good' : ''}`} />
-                                    {paused ? 'Pause' : issue ? 'Getrennt' : 'Live'}{' '}
-                                    <Icon icon={paused ? 'play' : 'pause'} size={13} />
-                                </button>
-                                <Link
-                                    as="button"
-                                    className="plain square"
-                                    method="post"
-                                    href="/abmelden"
-                                    title="Abmelden"
-                                    aria-label="Abmelden"
-                                >
-                                    <Icon icon="power" size={18} />
+            {fleet && (
+                <>
+                    <SkipLink to="content">Zum Inhalt</SkipLink>
+                    <header className="masthead">
+                        <Link href="/" className="home" aria-label={`${productName} · Systeme`}>
+                            <Brand />
+                        </Link>
+                        <nav aria-label="Hauptnavigation">
+                            {navigation.map(([page, href, label, icon]) => (
+                                <Link key={page} href={href} aria-current={page === component ? 'page' : undefined}>
+                                    <Icon icon={icon} />
+                                    {label}
                                 </Link>
-                            </div>
-                        </header>
-                        {!visiting && (!paused || waiting) && (
-                            <Refresh key={interval} interval={interval} revision={fleet.revision} />
-                        )}
-                        <Notices fleet={fleet} />
-                    </>
-                )}
-                <ConnectionWarning />
-                <LivePaused.Provider value={paused}>
-                    <WaitingForAgent.Provider value={setWaiting}>{children}</WaitingForAgent.Provider>
-                </LivePaused.Provider>
-            </div>
+                            ))}
+                        </nav>
+                        <Link
+                            as="button"
+                            className="plain square ml-auto"
+                            method="post"
+                            href="/abmelden"
+                            title="Abmelden"
+                            aria-label="Abmelden"
+                        >
+                            <Icon icon="power" size={18} />
+                        </Link>
+                    </header>
+                    {!visiting && <Refresh key={interval} interval={interval} revision={fleet.revision} />}
+                    <Notices fleet={fleet} />
+                </>
+            )}
+            <ConnectionWarning />
+            {children}
         </ConnectionIssue.Provider>
     );
 }

@@ -379,18 +379,6 @@
     .masthead nav a[aria-current] svg {
         color: var(--color-accent);
     }
-    .masthead .toolbar {
-        margin-left: auto;
-        gap: 0.2rem;
-    }
-    .toggle-live {
-        text-transform: uppercase;
-        font: 400 0.86rem var(--font-mono);
-        letter-spacing: 0.06em;
-    }
-    .toggle-live .good {
-        box-shadow: 0 0 10px #5bd6aa55;
-    }
     .search,
     .password {
         position: relative;
@@ -681,13 +669,6 @@
             left: 0;
             right: 0;
         }
-        .masthead .toolbar {
-            gap: 0;
-        }
-        .toggle-live {
-            padding-inline: 0.3rem;
-            font-size: 0.78rem;
-        }
         .brand {
             font-size: 1rem;
             gap: 0.43rem;
@@ -745,9 +726,4 @@
         animation: none !important;
         transition: none !important;
     }
-}
-.paused *,
-.paused *::before,
-.paused *::after {
-    animation-play-state: paused !important;
 }
