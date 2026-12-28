@@ -6,9 +6,7 @@
   <a href="https://github.com/bxn-dev/kernfyr/actions/workflows/ci.yml"><img src="https://github.com/bxn-dev/kernfyr/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
 </p>
 
-Kernfyr is a self-hosted web interface for updating APT packages and Docker
-Compose services on Linux hosts, VMs and LXC containers. A Rust agent runs as
-root on each managed system.
+Kernfyr is a self-hosted web interface for updating systems.
 
 ![APT update running on Atlas](docs/images/fleet.png)
 
@@ -32,6 +30,9 @@ docker compose up -d --build
 The first person to open [http://127.0.0.1:8080](http://127.0.0.1:8080) sets
 the admin password.
 
+The interface defaults to English. Run `LANG=de docker compose up -d` to
+start in German. **Settings → Language** overrides the default in this browser.
+
 For a remote Docker host, forward the port over SSH first:
 
 ```sh
@@ -40,24 +41,30 @@ ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 USER@DOCKER-HOST
 
 ## Connect a system
 
-The agent runs on Debian 12/13, Ubuntu 22.04/24.04/26.04/26.10, Proxmox VE
-8/9 and Raspberry Pi OS 12/13 with systemd and `libssl.so.3`. APT sources must
-use the installed release's codename. Proxmox VE and Raspberry Pi OS also
-require their vendor repositories.
+Supported targets and updates:
 
-1. Open **System hinzufügen** → **Lokale Dateien**. Copy `install.sh` and the
-   agent for the guest's architecture (amd64, arm64 or armhf) into the same
-   directory on the guest. **Per Download** also works if the guest can reach
-   the controller with `curl`.
+- **Systems:** Debian 12/13, Ubuntu 22.04/24.04/26.04/26.10, Proxmox VE 8/9
+  and Raspberry Pi OS 12/13 on hosts, VMs or LXC containers.
+- **Agent architectures:** amd64, arm64 and armhf; systemd and `libssl.so.3`
+  are required.
+- **Updates:** APT packages and Docker Compose services.
+
+A Rust agent runs as root on each managed system. APT sources must use the
+installed release's codename. Proxmox VE and Raspberry Pi OS also require
+their vendor repositories.
+
+1. Open **Add system** → **Local files**. Copy `install.sh` and the agent
+   matching the guest's architecture into the same directory on the guest.
+   **Download** also works if the guest can reach the controller with `curl`.
 2. Run the command shown in Kernfyr as root on the guest. It verifies the
    installer and starts the agent.
 3. Allow only the controller to reach TCP port 9443 on the guest. Select
-   **Weiter**, enter the guest address and the fingerprint printed by the
-   installer, then select **Verbinden**.
+   **Next**, enter the guest address and the fingerprint printed by the
+   installer, then select **Connect**.
 
 ## Inventory
 
-In **Inventar**, search by package, stack, service or image. Expand `openssl`
+In **Inventory**, search by package, stack, service or image. Expand `openssl`
 to see which systems have it installed. Offline systems show their last
 reported inventory.
 
@@ -65,7 +72,7 @@ reported inventory.
 
 ## Docker
 
-Select a host in **Docker** and click **Docker prüfen** to find its Compose
+Select a host in **Docker** and click **Check Docker** to find its Compose
 stacks and check for new images. Automatic updates require running services,
 matching Compose files on the host and images that Docker can pull without
 signing in.
@@ -80,11 +87,11 @@ signing in.
 
 Jobs check or update APT packages and Compose services on demand, daily or
 weekly. To check for OpenSSL updates without installing them, select
-**APT-Pakete** → **Nur Auswahl**, choose `openssl` and set **Aktion** to
-**Nur prüfen**.
+**APT packages** → **Selected only**, choose `openssl` and set **Action** to
+**Check only**.
 
-For a custom group, **Erst auf einem erreichbaren System testen** runs the job
-on one system first. The others follow only if it succeeds.
+For a custom group, **Test on one online system first** runs the job on one
+system. The others follow only if it succeeds.
 
 By default, `autoremove` and `autoclean` run system-wide after an APT update,
 even if it targets one package or fails.
