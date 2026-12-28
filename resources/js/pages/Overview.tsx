@@ -31,7 +31,7 @@ const DirectoryEntry = memo(function DirectoryEntry({
     const { state, reboot_required } = target.report;
     const stacks = projects(target);
     const { plan, last } = state;
-    const updates = pending(target) + proposals(stacks);
+    const updates = pending(target) + proposals(stacks) + (target.agent_update ? 1 : 0);
     const attention =
         reboot_required ||
         !plan ||
@@ -95,6 +95,8 @@ const lanes = ['pakete', 'docker', 'dienste', 'agent'] as const;
 function activeLane(target: Target, tab: Tab) {
     const action = current(target)?.job.action;
     switch (action?.kind) {
+        case 'agent_update':
+            return 3;
         case 'compose_scan':
         case 'compose_major':
         case 'compose_update':
@@ -192,7 +194,15 @@ function Routing({ targets, target, tab }: { targets: Target[]; target: Target; 
                 : t('overview.noInventory'),
             'pulse',
         ],
-        [t('common.agent'), target.online ? `v${target.report.version}` : t('common.offline'), 'monitor'],
+        [
+            t('common.agent'),
+            target.agent_update
+                ? t('common.updates', { count: 1 })
+                : target.online
+                  ? `v${target.report.version}`
+                  : t('common.offline'),
+            target.agent_update ? 'download' : 'monitor',
+        ],
     ] as const;
     const lane = activeLane(target, tab);
     return (
@@ -267,7 +277,9 @@ function Routing({ targets, target, tab }: { targets: Target[]; target: Target; 
                                 {index === lane && active
                                     ? target.online
                                         ? t('overview.running')
-                                        : t('overview.interrupted')
+                                        : active.job.action.kind === 'agent_update'
+                                          ? t('agent.restarting')
+                                          : t('overview.interrupted')
                                     : labels[index][1]}
                             </small>
                         </span>
@@ -377,7 +389,15 @@ export default function Overview({ fleet, system, tab, activity, runs = [] }: Pr
                     <ActivityChart activity={activity} />
                 </aside>
                 <div className="work" key={target.id}>
-                    <Transmission target={target} showLast={tab === 'laeufe'} />
+                    <Transmission
+                        target={target}
+                        showLast={
+                            tab === 'laeufe' ||
+                            (tab === 'agent' &&
+                                last?.progress.job.action.kind === 'agent_update' &&
+                                last.result === 'success')
+                        }
+                    />
                     <TargetNotes target={target} />
                     {tab === 'pakete' && <Apt target={target} policy={fleet.automation.apt} />}
                     {tab === 'dienste' && <Services target={target} />}

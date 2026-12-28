@@ -41,3 +41,5 @@ for guest in amd64 arm64 armhf; do
 done
 curl -fsS "$url/download/updater-agent" | cmp - "$work/updater-agent-$arch"
 compose exec -T zentrale ./dist/updater-agent platform
+compose exec -T zentrale ./dist/updater-agent version > "$work/agent-version"
+compose exec -T zentrale cat dist/agent-version | cmp - "$work/agent-version"

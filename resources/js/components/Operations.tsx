@@ -12,7 +12,7 @@ type Request =
     | { action: 'start_service'; unit: string }
     | { action: 'start_stack'; project: string; service?: string }
     | { action: 'upgrade'; plan: string; apt: AptPolicy }
-    | { action: 'install' | 'compose_update' | 'compose_major'; plan: string };
+    | { action: 'agent_update' | 'install' | 'compose_update' | 'compose_major'; plan: string };
 
 export function JobButton({
     target,
@@ -212,7 +212,9 @@ export function Transmission({ target, showLast = false }: { target: Target; sho
                     <LiveStep key={job.id} step={active.step} />
                 ) : active ? (
                     <span role="status" className="warn">
-                        {t('tasks.disconnected', { step: active.step })}
+                        {active.job.action.kind === 'agent_update'
+                            ? t('agent.reconnecting')
+                            : t('tasks.disconnected', { step: active.step })}
                     </span>
                 ) : (
                     last && (
@@ -314,6 +316,8 @@ export function Agent({ target }: { target: Target }) {
     const { t } = useTranslation();
     const form = useForm({ action: 'remove' });
     const [confirm, setConfirm] = useState(false);
+    const [review, setReview] = useState<Target['agent_update']>(null);
+    const update = target.agent_update;
     const blocked = target.online && busy(target);
     return (
         <>
@@ -323,8 +327,23 @@ export function Agent({ target }: { target: Target }) {
                 <dt>{t('agent.address')}</dt>
                 <dd>{address(target)}</dd>
                 <dt>{t('common.agent')}</dt>
-                <dd>
-                    v{target.report.version} · {target.report.arch}
+                <dd className="toolbar flex-wrap">
+                    <span>
+                        v{target.report.version} · {target.report.arch}
+                    </span>
+                    {update &&
+                        (target.report.self_update ? (
+                            <button
+                                className="primary small"
+                                disabled={!available(target)}
+                                onClick={() => setReview(update)}
+                            >
+                                <Icon icon="download" size={15} />
+                                {t('agent.update', { version: update.version })}
+                            </button>
+                        ) : (
+                            <span>{t('agent.reinstall', { version: update.version })}</span>
+                        ))}
                 </dd>
                 <dt>{t('agent.connection')}</dt>
                 <dd>{t('agent.tls')}</dd>
@@ -335,6 +354,21 @@ export function Agent({ target }: { target: Target }) {
                 <dt>{t('agent.lastSeen')}</dt>
                 <dd>{time(target.seen)}</dd>
             </dl>
+            {review && (
+                <Approval
+                    target={target}
+                    title={t('agent.update', { version: review.version })}
+                    task={{ action: 'agent_update', plan: review.sha256 }}
+                    label={t('apt.start')}
+                    close={() => setReview(null)}
+                    stale={!target.report.self_update || update?.sha256 !== review.sha256}
+                >
+                    <p>
+                        v{target.report.version} → v{review.version} · {review.arch}
+                    </p>
+                    <p>{t('agent.restart')}</p>
+                </Approval>
+            )}
             <button className="danger justify-self-start" disabled={blocked} onClick={() => setConfirm(true)}>
                 <Icon icon="trash" />
                 {t('agent.remove')}

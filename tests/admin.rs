@@ -26,6 +26,7 @@ fn application_with_language(language: &str) -> Application {
     ] {
         std::fs::write(root.path().join("dist").join(name), name).unwrap();
     }
+    std::fs::write(root.path().join("dist/agent-version"), "0.10.0\n").unwrap();
     std::fs::write(root.path().join("agent/install.sh"), "installer").unwrap();
     app::configure()
         .for_testing(root.path())
@@ -331,6 +332,162 @@ async fn installer_and_architecture_downloads_match_the_fleet(app: Application) 
                 "installer": updater_link::checksum(b"installer")
             }
         }));
+}
+
+async fn connect_guest(
+    app: &Application,
+    admin: &laravel::testing::TestResponse,
+    report: &updater_link::Report,
+) -> anyhow::Result<(String, updater_link::Channel)> {
+    use std::time::Duration;
+    use tokio::net::TcpListener;
+    use tokio::time::timeout;
+    use updater_link::{Command, Event, Identity};
+
+    let fleet = app.get("/api/fleet").with_cookies_from(admin).await;
+    let pin = fleet.json()["central"]["pin"].as_str().unwrap().parse()?;
+    let dir = tempfile::tempdir()?;
+    let agent = Identity::load(&dir.path().join("guest.pem"))?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let enroll = app
+        .post("/api/targets")
+        .with_cookies_from(admin)
+        .json(json!({"host":"127.0.0.1", "port":port, "pin":agent.pin.to_string()}));
+    let connect = async {
+        let (socket, _) = listener.accept().await?;
+        let mut channel = agent.accept(socket, pin).await?;
+        channel
+            .send(&Event::State(Box::new(report.clone())))
+            .await?;
+        assert!(matches!(channel.receive().await?, Command::Ping));
+        anyhow::Ok(channel)
+    };
+    let (response, channel) = timeout(Duration::from_secs(5), async {
+        tokio::join!(async { enroll.await }, connect)
+    })
+    .await?;
+    response.assert_status(201);
+    let id = response.json()["id"].as_str().unwrap().to_owned();
+    Ok((format!("/api/targets/{id}/jobs"), channel?))
+}
+
+#[laravel::test(app = application)]
+async fn a_legacy_guest_can_still_scan_but_cannot_receive_an_update(
+    app: Application,
+) -> anyhow::Result<()> {
+    use updater_link::{Action, Command, checksum};
+
+    let admin = app
+        .post("/api/setup")
+        .json(json!({"password": "first test password"}))
+        .await;
+    let report = serde_json::from_value(json!({
+        "hostname":"lab", "os":"Debian", "arch":"x86_64", "version":"0.5.0",
+        "reboot_required":false, "state":{"pending_ack":false}
+    }))?;
+    let (url, mut channel) = connect_guest(&app, &admin, &report).await?;
+    let digest = checksum(b"updater-agent-amd64");
+    app.post(&url)
+        .with_cookies_from(&admin)
+        .json(json!({"action":"agent_update", "plan":digest}))
+        .await
+        .assert_status(409);
+    app.post(&url)
+        .with_cookies_from(&admin)
+        .json(json!({"action":"scan"}))
+        .await
+        .assert_status(202);
+    assert!(matches!(channel.receive().await?, Command::Run(job) if job.action == Action::Scan));
+    Ok(())
+}
+
+#[laravel::test(app = application)]
+async fn agent_update_requires_approval_and_delivers_the_signed_guest_build(
+    app: Application,
+) -> anyhow::Result<()> {
+    use std::time::Duration;
+    use tokio::time::timeout;
+    use updater_link::{
+        Action, Command, Event, Outcome, Progress, Report, ResultCode, checksum, now,
+    };
+
+    let admin = app
+        .post("/api/setup")
+        .json(json!({"password": "first test password"}))
+        .await;
+    let mut report: Report = serde_json::from_value(json!({
+        "hostname":"lab", "os":"Debian", "arch":"arm", "version":"0.9.9",
+        "self_update":true, "reboot_required":false, "state":{"pending_ack":false}
+    }))?;
+    let (url, mut channel) = connect_guest(&app, &admin, &report).await?;
+    let fleet = || app.get("/api/fleet").with_cookies_from(&admin);
+    let bytes = b"updater-agent-armhf";
+    let digest = checksum(bytes);
+    let offer = &fleet().await.json()["targets"][0]["agent_update"];
+    assert_eq!(offer["version"], "0.10.0");
+    assert_eq!(offer["sha256"], digest);
+    let approval = |plan: &str| {
+        app.post(&url)
+            .json(json!({"action":"agent_update", "plan":plan}))
+    };
+    approval(&digest).await.assert_status(401);
+    approval("stale")
+        .with_cookies_from(&admin)
+        .await
+        .assert_status(409);
+    let queued = approval(&digest).with_cookies_from(&admin).await;
+    queued.assert_status(202);
+    let Command::Run(job) = timeout(Duration::from_secs(3), channel.receive()).await?? else {
+        panic!("expected approved job")
+    };
+    assert_eq!(job.id.to_string(), queued.json()["job"]);
+    let Action::AgentUpdate(update) = &job.action else {
+        panic!("expected agent update")
+    };
+    report.state.running = Some(Progress {
+        job: job.clone(),
+        started: now(),
+        step: "Receiving".into(),
+    });
+    channel
+        .send(&Event::State(Box::new(report.clone())))
+        .await?;
+    let received = timeout(
+        Duration::from_secs(3),
+        channel.receive_agent(job.id, update),
+    )
+    .await??;
+    assert_eq!(received, bytes);
+    approval(&digest)
+        .with_cookies_from(&admin)
+        .await
+        .assert_status(409);
+    assert_eq!(
+        fleet().await.json()["targets"][0]["report"]["state"]["running"]["job"]["action"]["kind"],
+        "agent_update"
+    );
+
+    report.version = update.version.clone();
+    report.state.pending_ack = true;
+    report.state.last = Some(Outcome {
+        progress: report.state.running.take().unwrap(),
+        finished: now(),
+        result: ResultCode::Success,
+        detail: "OK".into(),
+        packages: Default::default(),
+        images: Vec::new(),
+    });
+    channel.send(&Event::State(Box::new(report))).await?;
+    let ack = timeout(Duration::from_secs(3), channel.receive()).await??;
+    assert!(matches!(ack, Command::Ack(id) if id == job.id));
+    assert!(fleet().await.json()["targets"][0]["agent_update"].is_null());
+    let history = app.get("/api/history").with_cookies_from(&admin).await;
+    assert_eq!(
+        history.json()["runs"][0]["outcome"]["progress"]["job"]["id"],
+        queued.json()["job"]
+    );
+    Ok(())
 }
 
 #[laravel::test(app = application)]

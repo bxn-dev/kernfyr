@@ -551,6 +551,7 @@ mod tests {
             os: "Debian".into(),
             arch: "amd64".into(),
             version: env!("CARGO_PKG_VERSION").into(),
+            self_update: false,
             compose_supported: true,
             inventory: Some(Inventory {
                 checked: 0,

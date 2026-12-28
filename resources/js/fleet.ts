@@ -95,6 +95,8 @@ export function proposals(stacks: Stack[]) {
 
 export function jobTitle({ action }: Job) {
     switch (action.kind) {
+        case 'agent_update':
+            return i18n.t('tasks.agent_update', { version: action.version });
         case 'maintenance':
             return i18n.t(`tasks.${action.mode}`, { name: action.name });
         case 'preview':

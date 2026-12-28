@@ -65,7 +65,9 @@ export type Automation = {
     groups: Record<string, Group>;
     rules: Record<string, Rule>;
 };
+type AgentUpdate = { version: string; arch: string; size: number; sha256: string };
 type Task =
+    | ({ kind: 'agent_update' } & AgentUpdate)
     | { kind: 'scan' | 'compose_scan' | 'inventory' }
     | { kind: 'upgrade' | 'compose_update' | 'compose_major' | 'install'; plan: string }
     | { kind: 'preview'; package: string }
@@ -96,11 +98,13 @@ export type Target = {
     seen: number;
     queued: Job | null;
     notice: string | null;
+    agent_update: AgentUpdate | null;
     report: {
         hostname: string;
         os: string;
         arch: string;
         version: string;
+        self_update: boolean;
         compose_supported: boolean;
         reboot_required: boolean;
         inventory: {

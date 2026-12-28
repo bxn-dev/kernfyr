@@ -1,3 +1,4 @@
+mod agents;
 pub(crate) mod planner;
 mod schedule;
 
@@ -14,8 +15,8 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::time::{self, Instant};
 use updater_link::{
-    Action, AptPolicy, Channel, Command, Event, Identity, Job, Pin, Report, Stack, checksum, now,
-    package_name,
+    Action, AgentUpdate, AptPolicy, Channel, Command, Event, Identity, Job, Pin, Report, Stack,
+    checksum, now, package_name,
 };
 use uuid::Uuid;
 
@@ -27,6 +28,7 @@ pub(crate) const RETENTION: i64 = 30 * 24 * 3600;
 
 pub struct Fleet {
     identity: Identity,
+    agents: agents::Agents,
     binary_hash: String,
     installer_hash: String,
     live: Mutex<Registry>,
@@ -108,6 +110,7 @@ impl Fleet {
         let app = &laravel::config().app;
         Ok(Self {
             identity: Identity::load(&app.storage_path("identity.pem"))?,
+            agents: agents::Agents::load(&app.base_path).await,
             binary_hash: checksum(&tokio::fs::read(app.base_path.join(BINARY)).await?),
             installer_hash: checksum(&tokio::fs::read(app.base_path.join(INSTALLER)).await?),
             live: Mutex::new(Registry {
@@ -216,20 +219,40 @@ impl Fleet {
         self.received(id, report, Some(sender), &mut channel)
             .await?;
         tracing::info!(id, "target.connected");
-        let mut ping = time::interval(Duration::from_secs(8));
+        // A trial waits for this heartbeat. Don't race it against queued searches.
+        channel.send(&Command::Ping).await?;
+        let period = Duration::from_secs(8);
+        let mut ping = time::interval_at(Instant::now() + period, period);
         let mut deadline = Instant::now() + Duration::from_secs(24);
+        // After the guest accepts, it expects only the signed payload, not a ping or search.
+        let mut transfer: Option<Job> = None;
         loop {
             tokio::select! {
-                job = jobs.recv() => match job {
+                job = jobs.recv(), if transfer.is_none() => match job {
                     None => return Ok(()),
-                    Some(command) => channel.send(&command).await?,
+                    Some(command) => {
+                        channel.send(&command).await?;
+                        if let Command::Run(job) = command && matches!(job.action, Action::AgentUpdate(_)) {
+                            transfer = Some(job);
+                        }
+                    }
                 },
-                _ = ping.tick() => channel.send(&Command::Ping).await?,
+                _ = ping.tick(), if transfer.is_none() => channel.send(&Command::Ping).await?,
                 _ = time::sleep_until(deadline) => return Err(anyhow!("Heartbeat expired").into()),
                 event = channel.receive::<Event>() => {
                     deadline = Instant::now() + Duration::from_secs(24);
                     match event? {
-                        Event::State(report) => self.received(id, report, None, &mut channel).await?,
+                        Event::State(report) => {
+                            let accepted = transfer.as_ref().is_some_and(|job|
+                                report.state.running.as_ref().is_some_and(|p| p.job.id == job.id && p.job.action == job.action)
+                            );
+                            self.received(id, report, None, &mut channel).await?;
+                            if accepted && let Some(Job { id, action: Action::AgentUpdate(update) }) = transfer.take() {
+                                let bytes = self.agents.read(&update).await?;
+                                time::timeout(Duration::from_secs(180), channel.send_agent(&self.identity, id, &update, &bytes)).await??;
+                                deadline = Instant::now() + Duration::from_secs(24);
+                            }
+                        }
                         Event::Packages { id: search, names } => {
                             let mut registry = self.live.lock().await;
                             let Some(target) = registry.targets.get_mut(id) else { return Ok(()) };
@@ -248,6 +271,9 @@ impl Fleet {
                             }
                         }
                         Event::Rejected(job) => {
+                            if transfer.as_ref().is_some_and(|j| j.id == job) {
+                                transfer = None;
+                            }
                             let mut registry = self.live.lock().await;
                             let Some(target) = registry.targets.get_mut(id) else { return Ok(()) };
                             if target.queued.as_ref().is_some_and(|j| j.id == job) {
@@ -278,7 +304,7 @@ impl Fleet {
             .map(|r| r.progress.job.id);
         // The guest keeps its result until both snapshot and history are durable.
         // Reconnecting between commit and Ack is safe: (target, job) is unique.
-        let snapshot = serde_json::to_string(&report)?;
+        let snapshot = report.snapshot_json()?;
         let mut registry = self.live.lock().await;
         if !registry.targets.contains_key(id) {
             return Ok(());
@@ -349,6 +375,13 @@ pub async fn overview(fleet: Inject<Fleet>, request: Request) -> Json<Value> {
 }
 
 pub async fn snapshot(fleet: &Fleet, since: Option<&str>) -> Value {
+    #[derive(Serialize)]
+    struct TargetView<'a> {
+        #[serde(flatten)]
+        target: &'a Target,
+        agent_update: Option<&'a AgentUpdate>,
+    }
+
     let registry = fleet.live.lock().await;
     if since.is_some_and(|s| s == registry.revision.to_string()) {
         return json!({ "revision": registry.revision });
@@ -356,7 +389,10 @@ pub async fn snapshot(fleet: &Fleet, since: Option<&str>) -> Value {
     json!({
         "revision": registry.revision,
         "config_revision": registry.config_revision,
-        "targets": registry.targets.values().collect::<Vec<_>>(),
+        "targets": registry.targets.values().map(|target| TargetView {
+            target,
+            agent_update: fleet.agents.offer(&target.report),
+        }).collect::<Vec<_>>(),
         "automation": registry.automation,
         "central": {
             "pin": fleet.identity.pin.to_string(),
@@ -441,7 +477,7 @@ pub async fn enroll(fleet: Inject<Fleet>, request: Request) -> laravel::Result<R
     };
     let id = Uuid::new_v4().to_string();
     let seen = now();
-    let snapshot = serde_json::to_string(&report)?;
+    let snapshot = report.snapshot_json()?;
     let saved = db::query!(
         "INSERT INTO targets (id, label, host, port, pin, seen, report)
          VALUES ({id}, {label}, {host}, {port}, {fingerprint}, {seen}, {snapshot}) ON CONFLICT DO NOTHING"
@@ -529,6 +565,25 @@ pub async fn dispatch(
         return Ok(problem(409, "Es läuft bereits ein Auftrag."));
     }
     let action = match form.action.as_str() {
+        "agent_update" => {
+            if !target.report.self_update {
+                return Ok(problem(
+                    409,
+                    "Installiere den Agenten einmal auf dem Gast neu.",
+                ));
+            }
+            let Some(update) = fleet
+                .agents
+                .offer(&target.report)
+                .filter(|update| form.plan.as_deref() == Some(&update.sha256))
+            else {
+                return Ok(problem(
+                    409,
+                    "Agent-Update nicht mehr verfügbar. Prüfe die Version erneut.",
+                ));
+            };
+            Action::AgentUpdate(update.clone())
+        }
         "scan" => Action::Scan,
         "upgrade" => {
             let Some(plan) = target.report.state.plan.as_ref().filter(|plan| {

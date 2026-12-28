@@ -13,7 +13,7 @@ source=
 from=
 central=
 digest=
-listen=0.0.0.0:9443
+listen=
 while [ "$#" -gt 0 ]; do
     [ "$#" -ge 2 ] || die "Wert für $1 fehlt."
     case "$1" in
@@ -74,6 +74,14 @@ install -d -m 0700 -o root -g root "$state"
 if [ -f "$unit" ] && ! grep -Fq " $central" "$unit"; then
     die "Andere Zentrale hinterlegt. Bestehende Kopplung zuerst lokal prüfen: $unit"
 fi
+if [ -z "$listen" ]; then
+    if [ -f "$unit" ]; then
+        listen=$(awk '$1 == "ExecStart=/usr/local/sbin/updater-agent" && $2 == "serve" {print $3}' "$unit")
+        [ -n "$listen" ] || die "Bestehende Adresse nicht erkannt. Mit --listen IP:PORT angeben."
+    else
+        listen=0.0.0.0:9443
+    fi
+fi
 fingerprint=$("$tmp/agent" identity) ||
     die "Startprüfung fehlgeschlagen. Prüfe CPU-Architektur, libssl.so.3 und die Identitätsdatei."
 running=false
@@ -92,10 +100,13 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
-Type=simple
+Type=notify
 ExecStart=$bin serve $listen $central
-Restart=on-failure
+Restart=always
 RestartSec=5s
+# A trial must reconnect before it can replace the installed agent.
+TimeoutStartSec=90s
+TimeoutStartFailureMode=kill
 # Only the main process receives SIGTERM. Let APT and dpkg finish first.
 KillMode=mixed
 TimeoutStopSec=infinity

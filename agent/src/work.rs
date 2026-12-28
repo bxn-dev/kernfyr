@@ -16,6 +16,7 @@ impl Worker {
         images: &mut Vec<ImageChange>,
     ) -> Result<String> {
         match action {
+            Action::AgentUpdate(_) => bail!("Agent-Update ohne Übertragung."),
             Action::Scan
             | Action::Upgrade { .. }
             | Action::Preview { .. }

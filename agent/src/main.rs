@@ -1,6 +1,7 @@
 mod compose;
 mod inventory;
 mod packages;
+mod update;
 mod work;
 
 use std::env;
@@ -23,6 +24,7 @@ use uuid::Uuid;
 const DIR: &str = "/var/lib/updater-agent";
 const STATE: &str = "/var/lib/updater-agent/state.json";
 const IDENTITY: &str = "/var/lib/updater-agent/identity.pem";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
@@ -32,6 +34,10 @@ async fn main() -> Result<()> {
         .init();
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
+        [arg] if arg == "version" => {
+            println!("{VERSION}");
+            Ok(())
+        }
         [arg, bind] if arg == "check" => {
             let address = bind.parse::<std::net::SocketAddr>()?;
             ensure!(
@@ -54,9 +60,11 @@ async fn main() -> Result<()> {
             let plan = approved_plan(&state).context("No approved plan")?;
             packages::guard(io::stdin().lock(), &plan.packages)
         }
-        [arg, bind, pin] if arg == "serve" => serve(bind, pin.parse()?).await,
+        [arg, bind, pin] if arg == "serve" || arg == "trial" => {
+            serve(bind, pin.parse()?, arg == "trial").await
+        }
         _ => bail!(
-            "Usage: updater-agent platform | identity | check ADDRESS:PORT | serve ADDRESS:PORT CENTRAL_PIN"
+            "Usage: updater-agent version | platform | identity | check ADDRESS:PORT | serve ADDRESS:PORT CENTRAL_PIN"
         ),
     }
 }
@@ -122,15 +130,24 @@ fn recover(state: &mut State) {
     }
 }
 
-async fn serve(bind: &str, pin: Pin) -> Result<()> {
+async fn serve(bind: &str, pin: Pin, trial: bool) -> Result<()> {
     let identity = Identity::load(Path::new(IDENTITY))?;
     let mut state = read_state()?;
-    recover(&mut state);
-    let inventory = inventory::read().await;
-    if state.compose.is_none() && compose::installed() {
-        state.compose = compose::scan(None, |_| Ok(())).await.ok();
+    if trial {
+        update::check_trial(&state)?;
+    } else {
+        update::resume(&mut state, bind, pin)?;
+        recover(&mut state);
     }
     let listener = TcpListener::bind(bind).await?;
+    if !trial {
+        update::ready()?;
+    }
+    let inventory = inventory::read().await;
+    // A slow Docker daemon must not consume the trial's reconnect window.
+    if !trial && state.compose.is_none() && compose::installed() {
+        state.compose = compose::scan(None, |_| Ok(())).await.ok();
+    }
     let report = Report {
         hostname: fs::read_to_string("/proc/sys/kernel/hostname")?
             .trim()
@@ -140,7 +157,8 @@ async fn serve(bind: &str, pin: Pin) -> Result<()> {
             .map(|p| p.name)
             .unwrap_or_else(|_| "APT-System".into()),
         arch: env::consts::ARCH.to_owned(),
-        version: env!("CARGO_PKG_VERSION").to_owned(),
+        version: VERSION.to_owned(),
+        self_update: trial || update::supported(),
         compose_supported: true,
         inventory: Some(inventory),
         reboot_required: reboot_required(),
@@ -149,21 +167,24 @@ async fn serve(bind: &str, pin: Pin) -> Result<()> {
     let (reports, rx) = watch::channel(report.clone());
     let (commands, jobs) = mpsc::channel(1);
     let mut worker = Worker { report, reports };
+    // Keep the installed executable untouched until the controller can read
+    // the candidate's report. systemd bounds this entire startup, not APT.
+    let first = if trial {
+        let mut channel = accept(&listener, &identity, pin).await;
+        worker.confirm_update(&mut channel).await?;
+        Some(channel)
+    } else {
+        None
+    };
     tracing::info!(%bind, "agent.listening");
     // Dropping a WebSocket must not cancel an in-flight dpkg transaction.
     tokio::select! {
-        result = network(listener, identity, pin, rx, commands) => result,
+        result = network(listener, identity, pin, rx, commands, first) => result,
         result = worker.run(jobs) => result,
     }
 }
 
-async fn network(
-    listener: TcpListener,
-    identity: Identity,
-    pin: Pin,
-    mut reports: watch::Receiver<Report>,
-    commands: mpsc::Sender<Work>,
-) -> Result<()> {
+async fn accept(listener: &TcpListener, identity: &Identity, pin: Pin) -> Channel {
     loop {
         let (socket, peer) = match listener.accept().await {
             Ok(connection) => connection,
@@ -178,14 +199,32 @@ async fn network(
             continue;
         };
         tracing::info!(%peer, "agent.connected");
+        return channel;
+    }
+}
+
+async fn network(
+    listener: TcpListener,
+    identity: Identity,
+    pin: Pin,
+    mut reports: watch::Receiver<Report>,
+    commands: mpsc::Sender<Work>,
+    mut first: Option<Channel>,
+) -> Result<()> {
+    loop {
+        let channel = match first.take() {
+            Some(channel) => channel,
+            None => accept(&listener, &identity, pin).await,
+        };
         if session(channel, &mut reports, &commands).await.is_err() {
-            tracing::info!(%peer, "agent.disconnected");
+            tracing::info!("agent.disconnected");
         }
     }
 }
 
 enum Work {
     Run(Job, Option<Stack>, oneshot::Sender<bool>),
+    Update(Job, oneshot::Sender<oneshot::Sender<Vec<u8>>>),
     Ack(Uuid),
 }
 
@@ -225,6 +264,19 @@ async fn session(
                             channel.send(&Event::Rejected(job.id)).await?;
                             continue;
                         }
+                        if let Action::AgentUpdate(update) = &job.action {
+                            let (reply, accepted) = oneshot::channel();
+                            commands.send(Work::Update(job.clone(), reply)).await?;
+                            let Ok(transfer) = accepted.await else {
+                                channel.send(&Event::Rejected(id)).await?;
+                                continue;
+                            };
+                            let snapshot = reports.borrow_and_update().clone();
+                            channel.send(&Event::State(Box::new(snapshot))).await?;
+                            let bytes = timeout(Duration::from_secs(180), channel.receive_agent(id, update)).await??;
+                            let _ = transfer.send(bytes);
+                            continue;
+                        }
                         let (reply, accepted) = oneshot::channel();
                         commands.send(Work::Run(job, stack, reply)).await?;
                         if !accepted.await? {
@@ -246,6 +298,7 @@ fn accepts(state: &State, job: &Job) -> bool {
             .as_ref()
             .is_some_and(|r| r.progress.job.id == job.id)
         && match job.action {
+            Action::AgentUpdate(ref update) => update.applies_to(VERSION, env::consts::ARCH),
             Action::Scan | Action::ComposeScan | Action::Inventory => true,
             Action::Preview { ref package } => package_name(package),
             Action::Install { plan } => state
@@ -311,6 +364,13 @@ impl Worker {
                             self.execute(job, stack).await?;
                         }
                     }
+                    Work::Update(job, reply) => {
+                        if self.report.self_update && accepts(&self.report.state, &job)
+                            && self.receive_update(job, reply).await?
+                        {
+                            return Ok(());
+                        }
+                    }
                     Work::Ack(id) if self.report.state.last.as_ref().is_some_and(|r| r.progress.job.id == id) => {
                         self.report.state.pending_ack = false;
                         self.publish()?;
@@ -341,13 +401,17 @@ impl Worker {
         self.publish()
     }
 
-    async fn execute(&mut self, job: Job, stack: Option<Stack>) -> Result<()> {
+    fn begin(&mut self, job: Job, step: &str) -> Result<()> {
         self.report.state.running = Some(Progress {
-            job: job.clone(),
+            job,
             started: now(),
-            step: "Auftrag gestartet".to_owned(),
+            step: step.to_owned(),
         });
-        self.publish()?;
+        self.publish()
+    }
+
+    async fn execute(&mut self, job: Job, stack: Option<Stack>) -> Result<()> {
+        self.begin(job.clone(), "Auftrag gestartet")?;
         let mut changes = AptChanges::default();
         let mut images = Vec::new();
         let result = self
@@ -394,6 +458,7 @@ mod tests {
             }"#,
         )?;
         assert!(!report.compose_supported);
+        assert!(!report.self_update);
         assert!(report.state.compose.is_none());
         assert!(report.state.pending_ack);
         assert!(report.state.last.unwrap().images.is_empty());

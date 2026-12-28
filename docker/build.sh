@@ -32,3 +32,4 @@ for arch in amd64 arm64 armhf; do
     sed -i "s/@sha256-$arch@/${hash%% *}/" /out/agent/install.sh
 done
 ln -s "updater-agent-$native" /out/dist/updater-agent
+target/release/updater-agent version > /out/dist/agent-version

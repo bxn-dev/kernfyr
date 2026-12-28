@@ -76,6 +76,16 @@ their vendor repositories.
    **Next**, enter the guest address and the fingerprint printed by the
    installer, then select **Connect**.
 
+## Update an agent
+
+Each controller release includes the agent, which has its own version.
+Select a system, open **Agent** and confirm the update. The paired controller
+signs the binary. If the new agent fails to start or reconnect within 90
+seconds, the previous version resumes.
+
+For agents older than 0.6.0, repeat steps 1 and 2 above once. Keep
+`/var/lib/updater-agent` to stay paired.
+
 ## Inventory
 
 In **Inventory**, search by package, stack, service or image. Expand `openssl`
