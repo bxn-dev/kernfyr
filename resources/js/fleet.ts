@@ -1,6 +1,6 @@
 import i18n from 'i18next';
 import { translateMessage } from '@/messages';
-import type { Job, Outcome, Package, Stack, Target } from '@/types/fleet';
+import type { Appliance, ApplianceKind, Fleet, Job, Outcome, Package, Stack, System, Target } from '@/types/fleet';
 
 function formats(language: string) {
     const weekday = new Intl.DateTimeFormat(language, { weekday: 'short' });
@@ -34,16 +34,40 @@ export function weekdays() {
     return format.days;
 }
 
-export function name(target: Target) {
-    return target.label || target.report.hostname || target.host;
+export const devices = {
+    opnsense: { name: 'OPNsense', protocol: 'HTTPS', port: 443 },
+    home_assistant: { name: 'Home Assistant OS', protocol: 'WSS', port: 443 },
+    truenas: { name: 'TrueNAS CE', protocol: 'WSS', port: 443 },
+    unraid: { name: 'Unraid', protocol: 'HTTPS', port: 443 },
+    dsm: { name: 'Synology DSM', protocol: 'SNMPv3', port: 161 },
+    pfsense: { name: 'pfSense', protocol: 'SSH', port: 22 },
+    openwrt: { name: 'OpenWrt', protocol: 'SSH', port: 22 },
+} satisfies Record<ApplianceKind, { name: string; protocol: string; port: number }>;
+
+export function systems(fleet: Fleet): System[] {
+    return [...fleet.targets, ...fleet.appliances];
 }
 
-export function sorted(targets: Target[]) {
+export function lastRun(target: System) {
+    return 'online' in target ? target.report.state.last : target.report.last;
+}
+
+export function deviceUpdates(target: Appliance) {
+    return target.report.inventory.components.filter((item) => ['ready', 'manual', 'advisory'].includes(item.status))
+        .length;
+}
+
+export function name(target: System) {
+    return target.label || ('online' in target && target.report.hostname) || target.host;
+}
+
+export function sorted<T extends System>(targets: T[]) {
     return [...targets].sort((a, b) => format.collator.compare(name(a), name(b)));
 }
 
-export function matches(target: Target, query: string) {
-    return [target.host, target.label, target.report.hostname].some((value) => value.toLowerCase().includes(query));
+export function matches(target: System, query: string) {
+    const system = 'online' in target ? target.report.hostname : devices[target.report.kind].name;
+    return [target.host, target.label, system].some((value) => value.toLowerCase().includes(query));
 }
 
 export function busy({ queued, report: { state } }: Target) {
@@ -97,6 +121,8 @@ export function jobTitle({ action }: Job) {
     switch (action.kind) {
         case 'agent_update':
             return i18n.t('tasks.agent_update', { version: action.version });
+        case 'appliance_upgrade':
+            return i18n.t('tasks.appliance_upgrade', { name: action.name, from: action.from, to: action.to });
         case 'maintenance':
             return i18n.t(`tasks.${action.mode}`, { name: action.name });
         case 'preview':
@@ -114,7 +140,11 @@ export function jobTitle({ action }: Job) {
     }
 }
 
-export function current(target: Target) {
+export function current(target: System) {
+    if (!('online' in target)) {
+        const { running } = target.report;
+        return running && { ...running, step: translateMessage(i18n.t, running.step) };
+    }
     const { running, pending_ack, last } = target.report.state;
     if (running) return { ...running, step: translateMessage(i18n.t, running.step) };
     if (target.queued) return { job: target.queued, step: i18n.t('tasks.queued'), started: null };

@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Icon } from './Icon';
 import { drawRoots, type RootState } from './wurzelstrom';
 
-export function Signal({ source, horizontal, online, lane, active }: RootState) {
+export function Signal({ source, horizontal, online, lane, active, count }: RootState) {
     const { t } = useTranslation();
     const canvas = useRef<HTMLCanvasElement>(null);
     const elapsed = useRef(0);
@@ -18,7 +18,7 @@ export function Signal({ source, horizontal, online, lane, active }: RootState) 
         const resize = new ResizeObserver(([entry]) => {
             const { width, height } = entry.contentRect;
             if (!width || !height) return;
-            draw = drawRoots(ctx, width, height, { source, horizontal, online, lane, active });
+            draw = drawRoots(ctx, width, height, { source, horizontal, online, lane, active, count });
             draw(elapsed.current);
         });
         resize.observe(element);
@@ -60,7 +60,7 @@ export function Signal({ source, horizontal, online, lane, active }: RootState) 
             motion.removeEventListener('change', playback);
             document.removeEventListener('visibilitychange', playback);
         };
-    }, [source, horizontal, online, lane, active, paused]);
+    }, [source, horizontal, online, lane, active, count, paused]);
 
     const label = paused ? t('overview.resumeAnimation') : t('overview.pauseAnimation');
     return (

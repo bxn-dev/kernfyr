@@ -1,7 +1,8 @@
 import { useForm } from '@inertiajs/react';
 import { useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
-import type { Fleet } from '@/types/fleet';
+import { configHeaders, devices } from '@/fleet';
+import type { Appliance, ApplianceKind, Fleet } from '@/types/fleet';
 import { Actions, Dialog, ErrorMessage } from './Controls';
 import { Icon } from './Icon';
 
@@ -35,6 +36,8 @@ function Installer({ central, next }: { central: Fleet['central']; next: () => v
                     <li>Debian 12/13</li>
                     <li>Ubuntu 22.04/24.04/26.04/26.10</li>
                     <li>Proxmox VE 8/9</li>
+                    <li>Proxmox Backup Server 3/4</li>
+                    <li>OpenMediaVault 7/8</li>
                     <li>Raspberry Pi OS 12/13</li>
                 </ul>
                 <p>
@@ -106,12 +109,215 @@ function Installer({ central, next }: { central: Fleet['central']; next: () => v
     );
 }
 
+type AccessEdit = { device: Appliance; revision: string };
+
+export function EditAccess({ device, revision }: AccessEdit) {
+    const { t } = useTranslation();
+    const [open, setOpen] = useState(false);
+    const close = () => setOpen(false);
+    return (
+        <>
+            <button disabled={!!device.report.running} onClick={() => setOpen(true)}>
+                <Icon icon="edit" />
+                {t('device.edit')}
+            </button>
+            {open && (
+                <Dialog title={t('device.edit')} close={close}>
+                    <DeviceForm kind={device.report.kind} edit={{ device, revision }} close={close} />
+                </Dialog>
+            )}
+        </>
+    );
+}
+
+function DeviceForm({ kind, close, edit }: { kind: ApplianceKind; close: () => void; edit?: AccessEdit }) {
+    const { t } = useTranslation();
+    const { protocol, port } = devices[kind];
+    const ssh = protocol === 'SSH';
+    const [verified, setVerified] = useState(false);
+    const [revision] = useState(edit?.revision);
+    const stale = edit?.revision !== revision;
+    const busy = !!edit?.device.report.running;
+    const form = useForm({
+        label: edit?.device.label ?? '',
+        host: edit?.device.host ?? '',
+        port: String(edit?.device.port ?? port),
+        pin: '',
+        username: '',
+        secret: '',
+        privacy: '',
+    });
+    return (
+        <form
+            autoComplete="off"
+            onSubmit={(event) => {
+                event.preventDefault();
+                if (stale || busy || form.processing || (edit && ssh && !verified)) return;
+                form.transform(({ label, port, ...data }) => ({
+                    label,
+                    access: { ...data, kind, port: Number(port) },
+                    ...(edit && ssh ? { confirm_host_key: verified } : {}),
+                }));
+                if (edit && revision) {
+                    form.put(`/appliances/${edit.device.id}`, {
+                        headers: configHeaders(revision),
+                        preserveScroll: true,
+                        onSuccess: close,
+                    });
+                } else {
+                    form.post('/appliances', { onSuccess: close });
+                }
+            }}
+        >
+            {edit && <p>{t('device.replace')}</p>}
+            <p>{t(`deviceSetup.${kind}`)}</p>
+            <div className="grid grid-cols-[minmax(0,1fr)_6rem] gap-3">
+                <label>
+                    {t('enroll.host')}
+                    <input
+                        required
+                        readOnly={!!edit}
+                        maxLength={253}
+                        spellCheck={false}
+                        placeholder={`${kind.replace('_', '')}.lan`}
+                        value={form.data.host}
+                        onChange={(e) => form.setData('host', e.target.value)}
+                    />
+                </label>
+                <label>
+                    {t('enroll.port')}
+                    <input
+                        required
+                        readOnly={!!edit}
+                        type="number"
+                        inputMode="numeric"
+                        min={1}
+                        max={65535}
+                        value={form.data.port}
+                        onChange={(e) => form.setData('port', e.target.value)}
+                    />
+                </label>
+            </div>
+            <label>
+                {t('enroll.displayName')} <span>{t('common.optional')}</span>
+                <input
+                    maxLength={64}
+                    placeholder={form.data.host || devices[kind].name}
+                    value={form.data.label}
+                    onChange={(e) => form.setData('label', e.target.value)}
+                />
+            </label>
+            {kind !== 'home_assistant' && kind !== 'unraid' && (
+                <label>
+                    {kind === 'opnsense' ? t('device.key') : t('device.user')}
+                    <input
+                        required
+                        maxLength={ssh || kind === 'dsm' ? 32 : 256}
+                        spellCheck={false}
+                        type={kind === 'opnsense' ? 'password' : 'text'}
+                        autoComplete="off"
+                        value={form.data.username}
+                        onChange={(e) => form.setData('username', e.target.value)}
+                    />
+                </label>
+            )}
+            {ssh ? (
+                <label>
+                    {t('device.privateKey')}
+                    <textarea
+                        required
+                        rows={4}
+                        maxLength={16384}
+                        spellCheck={false}
+                        autoComplete="off"
+                        placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+                        value={form.data.secret}
+                        onChange={(e) => form.setData('secret', e.target.value)}
+                    />
+                </label>
+            ) : (
+                <label>
+                    {kind === 'opnsense'
+                        ? t('device.secret')
+                        : kind === 'dsm'
+                          ? t('device.auth')
+                          : kind === 'home_assistant'
+                            ? t('device.token')
+                            : t('device.key')}
+                    <input
+                        type="password"
+                        autoComplete="new-password"
+                        required
+                        minLength={kind === 'dsm' ? 8 : 1}
+                        maxLength={kind === 'dsm' ? 128 : 8192}
+                        value={form.data.secret}
+                        onChange={(e) => form.setData('secret', e.target.value)}
+                    />
+                </label>
+            )}
+            {kind === 'dsm' ? (
+                <label>
+                    {t('device.privacy')}
+                    <input
+                        type="password"
+                        autoComplete="new-password"
+                        required
+                        minLength={8}
+                        maxLength={128}
+                        value={form.data.privacy}
+                        onChange={(e) => form.setData('privacy', e.target.value)}
+                    />
+                </label>
+            ) : (
+                <label>
+                    {ssh ? t('device.hostKey') : t('device.cert')}
+                    {!ssh && <span> {t('common.optional')}</span>}
+                    <textarea
+                        rows={2}
+                        required={ssh}
+                        spellCheck={false}
+                        placeholder={ssh ? 'ssh-ed25519 AAAA…' : 'SHA-256'}
+                        value={form.data.pin}
+                        onChange={(e) => {
+                            setVerified(false);
+                            form.setData('pin', e.target.value);
+                        }}
+                    />
+                    <small className="block mt-1">{ssh ? t('device.ssh') : t('device.tls')}</small>
+                </label>
+            )}
+            <p>{t('device.credentials')}</p>
+            {edit && ssh && (
+                <label className="toolbar">
+                    <input
+                        type="checkbox"
+                        required
+                        checked={verified}
+                        onChange={(e) => setVerified(e.target.checked)}
+                    />
+                    {t('device.verifyHostKey')}
+                </label>
+            )}
+            <ErrorMessage>
+                {stale ? t('editor.stale') : busy ? t('messages.inProgress') : form.errors.host}
+            </ErrorMessage>
+            <Actions
+                cancel={close}
+                disabled={form.processing || stale || busy}
+                label={form.processing ? t('enroll.connecting') : edit ? t('device.save') : t('enroll.connect')}
+            />
+        </form>
+    );
+}
+
 export function Enrollment({ central, label }: { central: Fleet['central']; label?: string }) {
     const { t } = useTranslation();
     const [step, setStep] = useState(0);
+    const [kind, setKind] = useState<ApplianceKind | 'agent'>('agent');
     const form = useForm({ host: '', port: '9443', label: '', pin: '' });
     function close() {
         setStep(0);
+        setKind('agent');
         form.resetAndClearErrors();
     }
     return (
@@ -122,83 +328,112 @@ export function Enrollment({ central, label }: { central: Fleet['central']; labe
             </button>
             {step > 0 && (
                 <Dialog title={t('enroll.add')} close={close}>
-                    <div className="steps">
-                        <button aria-current={step === 1 ? 'step' : undefined} onClick={() => setStep(1)}>
-                            01 {t('enroll.installation')}
-                        </button>
-                        <Icon icon="next" size={15} />
-                        <button aria-current={step === 2 ? 'step' : undefined} onClick={() => setStep(2)}>
-                            02 {t('agent.connection')}
-                        </button>
-                    </div>
-                    {step === 1 ? (
-                        <Installer central={central} next={() => setStep(2)} />
-                    ) : (
-                        <form
-                            onSubmit={(event) => {
-                                event.preventDefault();
-                                form.transform((data) => ({ ...data, port: Number(data.port), pin: data.pin.trim() }));
-                                form.post('/systeme', { onSuccess: close });
+                    <label>
+                        {t('device.type')}
+                        <select
+                            value={kind}
+                            onChange={(e) => {
+                                setStep(1);
+                                setKind(e.target.value as ApplianceKind | 'agent');
                             }}
                         >
-                            <p>{t('enroll.address')}</p>
-                            <div className="grid grid-cols-[1fr_6rem] gap-3">
-                                <label>
-                                    {t('enroll.host')}
-                                    <input
-                                        required
-                                        maxLength={253}
-                                        autoComplete="off"
-                                        spellCheck={false}
-                                        placeholder="debian.lan"
-                                        value={form.data.host}
-                                        onChange={(e) => form.setData('host', e.target.value)}
-                                    />
-                                </label>
-                                <label>
-                                    {t('enroll.port')}
-                                    <input
-                                        type="number"
-                                        inputMode="numeric"
-                                        min={1}
-                                        max={65535}
-                                        required
-                                        value={form.data.port}
-                                        onChange={(e) => form.setData('port', e.target.value)}
-                                    />
-                                </label>
+                            <option value="agent">{t('device.agent')}</option>
+                            <optgroup label={t('device.direct')}>
+                                {Object.entries(devices).map(([id, device]) => (
+                                    <option key={id} value={id}>
+                                        {device.name} · {device.protocol}
+                                    </option>
+                                ))}
+                            </optgroup>
+                        </select>
+                    </label>
+                    {kind !== 'agent' ? (
+                        <DeviceForm key={kind} kind={kind} close={close} />
+                    ) : (
+                        <>
+                            <div className="steps">
+                                <button aria-current={step === 1 ? 'step' : undefined} onClick={() => setStep(1)}>
+                                    01 {t('enroll.installation')}
+                                </button>
+                                <Icon icon="next" size={15} />
+                                <button aria-current={step === 2 ? 'step' : undefined} onClick={() => setStep(2)}>
+                                    02 {t('agent.connection')}
+                                </button>
                             </div>
-                            <label>
-                                {t('enroll.displayName')} <span>{t('common.optional')}</span>
-                                <input
-                                    maxLength={64}
-                                    placeholder={t('enroll.hostname')}
-                                    value={form.data.label}
-                                    onChange={(e) => form.setData('label', e.target.value)}
-                                />
-                            </label>
-                            <label>
-                                {t('enroll.fingerprint')}
-                                <textarea
-                                    required
-                                    rows={2}
-                                    spellCheck={false}
-                                    placeholder={t('enroll.sha')}
-                                    value={form.data.pin}
-                                    onChange={(e) => form.setData('pin', e.target.value)}
-                                />
-                            </label>
-                            <p>
-                                <Trans i18nKey="enroll.identity" components={{ code: <code /> }} />
-                            </p>
-                            <ErrorMessage>{form.errors.host}</ErrorMessage>
-                            <Actions
-                                cancel={() => setStep(1)}
-                                back
-                                disabled={form.processing}
-                                label={form.processing ? t('enroll.connecting') : t('enroll.connect')}
-                            />
-                        </form>
+                            {step === 1 ? (
+                                <Installer central={central} next={() => setStep(2)} />
+                            ) : (
+                                <form
+                                    onSubmit={(event) => {
+                                        event.preventDefault();
+                                        form.transform((data) => ({
+                                            ...data,
+                                            port: Number(data.port),
+                                            pin: data.pin.trim(),
+                                        }));
+                                        form.post('/systeme', { onSuccess: close });
+                                    }}
+                                >
+                                    <p>{t('enroll.address')}</p>
+                                    <div className="grid grid-cols-[1fr_6rem] gap-3">
+                                        <label>
+                                            {t('enroll.host')}
+                                            <input
+                                                required
+                                                maxLength={253}
+                                                autoComplete="off"
+                                                spellCheck={false}
+                                                placeholder="debian.lan"
+                                                value={form.data.host}
+                                                onChange={(e) => form.setData('host', e.target.value)}
+                                            />
+                                        </label>
+                                        <label>
+                                            {t('enroll.port')}
+                                            <input
+                                                type="number"
+                                                inputMode="numeric"
+                                                min={1}
+                                                max={65535}
+                                                required
+                                                value={form.data.port}
+                                                onChange={(e) => form.setData('port', e.target.value)}
+                                            />
+                                        </label>
+                                    </div>
+                                    <label>
+                                        {t('enroll.displayName')} <span>{t('common.optional')}</span>
+                                        <input
+                                            maxLength={64}
+                                            placeholder={t('enroll.hostname')}
+                                            value={form.data.label}
+                                            onChange={(e) => form.setData('label', e.target.value)}
+                                        />
+                                    </label>
+                                    <label>
+                                        {t('enroll.fingerprint')}
+                                        <textarea
+                                            required
+                                            rows={2}
+                                            spellCheck={false}
+                                            placeholder={t('enroll.sha')}
+                                            value={form.data.pin}
+                                            onChange={(e) => form.setData('pin', e.target.value)}
+                                        />
+                                    </label>
+                                    <p>
+                                        <Trans i18nKey="enroll.identity" components={{ code: <code /> }} />
+                                    </p>
+                                    <ErrorMessage>{form.errors.host}</ErrorMessage>
+                                    <Actions
+                                        cancel={() => setStep(1)}
+                                        back
+                                        disabled={form.processing}
+                                        label={form.processing ? t('enroll.connecting') : t('enroll.connect')}
+                                    />
+                                </form>
+                            )}
+                        </>
                     )}
                 </Dialog>
             )}

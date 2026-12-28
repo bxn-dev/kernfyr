@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Brand, ConnectionIssue, ConnectionWarning, productName, SkipLink } from '@/components/Controls';
 import { Icon } from '@/components/Icon';
-import { busy, jobTitle, name } from '@/fleet';
+import { busy, jobTitle, lastRun, name, systems } from '@/fleet';
 import { translateMessage } from '@/messages';
 import type { Fleet, Outcome, Run } from '@/types/fleet';
 
@@ -48,9 +48,9 @@ function Notices({ fleet }: { fleet: Fleet }) {
     const [message, show] = useState<string | number | { system: string; last: Outcome }>('');
     const previous = useRef(fleet);
     useEffect(() => {
-        const ids = new Map(previous.current.targets.map((t) => [t.id, t.report.state.last?.progress.job.id]));
-        const finished = fleet.targets.filter((t) => {
-            const last = t.report.state.last;
+        const ids = new Map(systems(previous.current).map((t) => [t.id, lastRun(t)?.progress.job.id]));
+        const finished = systems(fleet).filter((t) => {
+            const last = lastRun(t);
             return last && ids.has(t.id) && ids.get(t.id) !== last.progress.job.id;
         });
         previous.current = fleet;
@@ -59,7 +59,7 @@ function Notices({ fleet }: { fleet: Fleet }) {
         } else if (finished.length > 1) {
             show(finished.length);
         } else if (finished.length === 1) {
-            const last = finished[0].report.state.last!;
+            const last = lastRun(finished[0])!;
             show({ system: name(finished[0]), last });
         }
     }, [fleet, flash.notice]);
@@ -109,7 +109,11 @@ export default function Frame({ children }: { children: ReactNode }) {
         return () => off.forEach((remove) => remove());
     }, []);
 
-    const interval = fleet?.targets.some((target) => target.online && busy(target)) ? 900 : 3500;
+    const interval =
+        fleet?.targets.some((target) => target.online && busy(target)) ||
+        fleet?.appliances.some((device) => device.report.running)
+            ? 900
+            : 3500;
     const warning =
         typeof issue === 'number' ? t('connection.http', { status: issue }) : issue ? t(`connection.${issue}`) : '';
     return (

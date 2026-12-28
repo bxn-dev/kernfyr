@@ -3,7 +3,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { available, busy, current, jobResult, jobTitle, name, time } from '@/fleet';
 import { translateMessage } from '@/messages';
-import type { AptPolicy, ImageChange, Outcome, Package, Removal, Target } from '@/types/fleet';
+import type { AptPolicy, ImageChange, Outcome, Package, Removal, System, Target } from '@/types/fleet';
 import { Actions, Dialog, ErrorMessage } from './Controls';
 import { Icon, type SymbolName } from './Icon';
 
@@ -92,7 +92,7 @@ export function Approval({
     );
 }
 
-function address({ host, port }: Target) {
+export function address({ host, port }: System) {
     return `${host.includes(':') ? `[${host}]` : host}:${port}`;
 }
 
@@ -148,7 +148,7 @@ export function TargetNotes({ target }: { target: Target }) {
     );
 }
 
-function Elapsed({ started }: { started: number }) {
+export function Elapsed({ started }: { started: number }) {
     const [now, setNow] = useState(() => Date.now());
     useEffect(() => {
         const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -314,11 +314,8 @@ export function Changes({ outcome }: { outcome: Outcome }) {
 
 export function Agent({ target }: { target: Target }) {
     const { t } = useTranslation();
-    const form = useForm({ action: 'remove' });
-    const [confirm, setConfirm] = useState(false);
     const [review, setReview] = useState<Target['agent_update']>(null);
     const update = target.agent_update;
-    const blocked = target.online && busy(target);
     return (
         <>
             <dl className="facts">
@@ -369,6 +366,18 @@ export function Agent({ target }: { target: Target }) {
                     <p>{t('agent.restart')}</p>
                 </Approval>
             )}
+            <RemoveSystem target={target} />
+        </>
+    );
+}
+
+export function RemoveSystem({ target }: { target: System }) {
+    const { t } = useTranslation();
+    const form = useForm({ action: 'remove' });
+    const [confirm, setConfirm] = useState(false);
+    const blocked = 'online' in target ? target.online && busy(target) : !!target.report.running;
+    return (
+        <>
             <button className="danger justify-self-start" disabled={blocked} onClick={() => setConfirm(true)}>
                 <Icon icon="trash" />
                 {t('agent.remove')}
@@ -384,7 +393,7 @@ export function Agent({ target }: { target: Target }) {
                         <p>
                             <b>{name(target)}</b> · <code>{address(target)}</code>
                         </p>
-                        <p>{t('agent.consequence')}</p>
+                        <p>{'online' in target ? t('agent.consequence') : t('device.remove')}</p>
                         <ErrorMessage>{form.errors.action}</ErrorMessage>
                         <Actions
                             label={t('agent.remove')}

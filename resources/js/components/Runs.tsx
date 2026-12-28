@@ -1,7 +1,7 @@
 import { Link } from '@inertiajs/react';
 import { useTranslation } from 'react-i18next';
 import { jobTitle, name, time } from '@/fleet';
-import type { Activity, Run, Target } from '@/types/fleet';
+import type { Activity, Run, System } from '@/types/fleet';
 import { Empty } from './Controls';
 import { Icon } from './Icon';
 import { Changes } from './Operations';
@@ -61,7 +61,7 @@ export function ActivityChart({ activity }: { activity: Activity[] }) {
     );
 }
 
-export function Runs({ runs, targets }: { runs: Run[]; targets?: Target[] }) {
+export function Runs({ runs, targets }: { runs: Run[]; targets?: System[] }) {
     const { t } = useTranslation();
     if (!runs.length)
         return (

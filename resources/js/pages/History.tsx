@@ -2,13 +2,14 @@ import { Head } from '@inertiajs/react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Runs } from '@/components/Runs';
-import { name, sorted } from '@/fleet';
+import { name, sorted, systems } from '@/fleet';
 import type { Fleet, Run } from '@/types/fleet';
 
 export default function History({ fleet, runs }: { fleet: Fleet; runs: Run[] }) {
     const { t } = useTranslation();
     const [filter, setFilter] = useState('');
-    const system = fleet.targets.find((target) => target.id === filter);
+    const targets = sorted(systems(fleet));
+    const system = targets.find((target) => target.id === filter);
     const selected = system ? runs.filter((run) => run.target === system.id) : runs;
     return (
         <main id="content">
@@ -27,7 +28,7 @@ export default function History({ fleet, runs }: { fleet: Fleet; runs: Run[] }) 
                     onChange={(e) => setFilter(e.target.value)}
                 >
                     <option value="">{t('common.allSystems')}</option>
-                    {sorted(fleet.targets).map((t) => (
+                    {targets.map((t) => (
                         <option value={t.id} key={t.id}>
                             {name(t)}
                         </option>
@@ -35,7 +36,7 @@ export default function History({ fleet, runs }: { fleet: Fleet; runs: Run[] }) 
                 </select>
             </div>
             <section className="history" aria-label={t('runs.completed')}>
-                <Runs targets={fleet.targets} runs={selected} />
+                <Runs targets={targets} runs={selected} />
             </section>
         </main>
     );

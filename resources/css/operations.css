@@ -112,6 +112,7 @@
     .inline-job button {
         width: 100%;
     }
+    .device-components > div,
     .changes > div,
     .units > div,
     .removals > div {
@@ -123,6 +124,17 @@
         align-items: baseline;
         flex-wrap: wrap;
         gap: 0.4rem 0.8rem;
+    }
+    .device-components > div {
+        display: grid;
+        gap: 0.6rem;
+        grid-template-columns: minmax(0, 1fr);
+    }
+    .device-components .versions {
+        margin-top: 0.3rem;
+    }
+    .device-components .toolbar {
+        font-size: 0.9rem;
     }
     .changes b small,
     .removals b small {

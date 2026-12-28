@@ -1,33 +1,47 @@
 import { Head, Link } from '@inertiajs/react';
+import type { TFunction } from 'i18next';
 import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Apt, Services } from '@/components/Apt';
+import { AppliancePanel } from '@/components/Appliance';
 import { Compose } from '@/components/Compose';
 import { Empty, revealSelection, Search, SkipLink } from '@/components/Controls';
 import { Enrollment } from '@/components/Enrollment';
-import { Icon } from '@/components/Icon';
+import { Icon, type SymbolName } from '@/components/Icon';
 import { Agent, TargetNotes, Transmission } from '@/components/Operations';
 import { ActivityChart, Runs } from '@/components/Runs';
 import { Signal } from '@/components/Signal';
-import { current, matches, name, pending, projects, proposals, securityUpdates, sorted, time } from '@/fleet';
-import type { Activity, Fleet, Run, Tab, Target } from '@/types/fleet';
+import {
+    current,
+    devices,
+    deviceUpdates,
+    lastRun,
+    matches,
+    name,
+    pending,
+    projects,
+    proposals,
+    securityUpdates,
+    sorted,
+    systems,
+    time,
+} from '@/fleet';
+import type { Activity, Appliance, Fleet, Run, System, Tab, Target } from '@/types/fleet';
 
 type Props = { fleet: Fleet; system: string | null; tab: Tab; activity: Activity[]; runs?: Run[] };
 
-function longName(target: Target) {
+function longName(target: System) {
     return name(target).length > 10;
 }
 
-const DirectoryEntry = memo(function DirectoryEntry({
-    target,
-    selected,
-    tab,
-}: {
-    target: Target;
-    selected: boolean;
-    tab: Tab;
-}) {
-    const { t } = useTranslation();
+function summary(target: System) {
+    if (!('online' in target)) {
+        const { last, inventory } = target.report;
+        const attention =
+            (last && last.result !== 'success') ||
+            inventory.components.some((c) => ['pending', 'blocked', 'unknown'].includes(c.status));
+        return { updates: deviceUpdates(target), attention };
+    }
     const { state, reboot_required } = target.report;
     const stacks = projects(target);
     const { plan, last } = state;
@@ -40,11 +54,40 @@ const DirectoryEntry = memo(function DirectoryEntry({
         plan.packages.kept.length ||
         (last && last.result !== 'success') ||
         stacks.some((s) => s.services.some((service) => service.note));
+    return { updates, attention };
+}
+
+function section(target: System, tab: Tab): Tab {
+    if (tab === 'laeufe') return tab;
+    if ('online' in target) return tab === 'agent' || tab === 'docker' || tab === 'dienste' ? tab : 'pakete';
+    return tab === 'zugang' || (tab === 'sicherung' && supportsBackup(target)) ? tab : 'updates';
+}
+
+function supportsBackup(target: Appliance) {
+    return ['opnsense', 'home_assistant', 'pfsense', 'openwrt'].includes(target.report.kind);
+}
+
+function connection(target: System, t: TFunction) {
+    if (!('online' in target)) return devices[target.report.kind].protocol;
+    return target.online ? t('common.online') : t('common.offline');
+}
+
+const DirectoryEntry = memo(function DirectoryEntry({
+    target,
+    selected,
+    tab,
+}: {
+    target: System;
+    selected: boolean;
+    tab: Tab;
+}) {
+    const { t } = useTranslation();
+    const { updates, attention } = summary(target);
     const running = current(target);
     return (
         <Link
             className="directory-entry"
-            href={`/systeme/${target.id}/${tab}`}
+            href={`/systeme/${target.id}/${section(target, tab)}`}
             preserveState
             preserveScroll
             aria-current={selected ? 'true' : undefined}
@@ -59,7 +102,7 @@ const DirectoryEntry = memo(function DirectoryEntry({
                     </span>
                 ) : (
                     <>
-                        {attention && (
+                        {!!attention && (
                             <span className="warn">
                                 <Icon icon="warning" size={15} />
                                 <span className="sr-only">{t('common.notes')}</span>
@@ -78,9 +121,9 @@ const DirectoryEntry = memo(function DirectoryEntry({
                 )}
             </span>
             <small className="toolbar">
-                <span className={`toolbar reachability ${target.online ? 'good' : ''}`}>
-                    <i className="dot" />
-                    {target.online ? t('common.online') : t('common.offline')}
+                <span className={`toolbar reachability ${'online' in target && target.online ? 'good' : ''}`}>
+                    {'online' in target && <i className="dot" />}
+                    {connection(target, t)}
                 </span>
                 <span className="host truncate" aria-hidden={!!running}>
                     {running?.step ?? target.host}
@@ -90,7 +133,7 @@ const DirectoryEntry = memo(function DirectoryEntry({
     );
 });
 
-const lanes = ['pakete', 'docker', 'dienste', 'agent'] as const;
+const lanes: Tab[] = ['pakete', 'docker', 'dienste', 'agent'];
 
 function activeLane(target: Target, tab: Tab) {
     const action = current(target)?.job.action;
@@ -116,7 +159,7 @@ function activeLane(target: Target, tab: Tab) {
     }
 }
 
-function useDirectory(filtered: Target[], target: Target, search: string) {
+function useDirectory(filtered: System[], target: System, search: string) {
     const list = useRef<HTMLDivElement>(null);
     const [horizontal, setHorizontal] = useState(false);
     const [source, setSource] = useState<number>();
@@ -170,16 +213,12 @@ function useDirectory(filtered: Target[], target: Target, search: string) {
     return { list, horizontal, source, before, after, move };
 }
 
-function Routing({ targets, target, tab }: { targets: Target[]; target: Target; tab: Tab }) {
-    const { t } = useTranslation();
-    const [search, setSearch] = useState('');
-    const query = search.trim().toLowerCase();
-    const filtered = useMemo(() => targets.filter((t) => matches(t, query)), [targets, query]);
-    const { list, horizontal, source, before, after, move } = useDirectory(filtered, target, search);
+type Routes = { keys: Tab[]; labels: readonly (readonly [string, string, SymbolName])[]; lane: number };
+
+function agentRoutes(target: Target, tab: Tab, t: TFunction): Routes {
     const { plan, compose } = target.report.state;
     const services = target.report.inventory?.services;
     const count = proposals(projects(target));
-    const active = current(target);
     const changes = pending(target);
     const packageLabel = plan?.packages.removals?.length
         ? t('common.changes', { count: changes })
@@ -204,7 +243,39 @@ function Routing({ targets, target, tab }: { targets: Target[]; target: Target; 
             target.agent_update ? 'download' : 'monitor',
         ],
     ] as const;
-    const lane = activeLane(target, tab);
+    return { keys: lanes, labels, lane: activeLane(target, tab) };
+}
+
+function deviceRoutes(target: Appliance, tab: Tab, t: TFunction): Routes {
+    const { inventory, running, last, kind } = target.report;
+    const count = deviceUpdates(target);
+    const unknown = inventory.components.some((c) => c.status === 'unknown');
+    const keys: Tab[] = ['updates'];
+    const labels: [string, string, SymbolName][] = [
+        [t('device.updates'), !count && unknown ? t('common.unchecked') : t('common.updates', { count }), 'download'],
+    ];
+    if (supportsBackup(target)) {
+        keys.push('sicherung');
+        labels.push([t('device.backup'), target.backup_at ? time(target.backup_at) : t('device.none'), 'shield']);
+    }
+    keys.push('laeufe', 'zugang');
+    labels.push(
+        [t('overview.runs'), last ? time(last.finished) : t('runs.empty'), 'clock'],
+        [t('device.access'), devices[kind].protocol, 'settings'],
+    );
+    const active = running?.job.action.kind === 'appliance_backup' ? 'sicherung' : 'updates';
+    return { keys, labels, lane: keys.indexOf(running ? active : tab) };
+}
+
+function Routing({ targets, target, tab }: { targets: System[]; target: System; tab: Tab }) {
+    const { t } = useTranslation();
+    const [search, setSearch] = useState('');
+    const query = search.trim().toLowerCase();
+    const filtered = useMemo(() => targets.filter((t) => matches(t, query)), [targets, query]);
+    const { list, horizontal, source, before, after, move } = useDirectory(filtered, target, search);
+    const active = current(target);
+    const online = 'online' in target ? target.online : !!active;
+    const { keys, labels, lane } = 'online' in target ? agentRoutes(target, tab, t) : deviceRoutes(target, tab, t);
     return (
         <section className="routing" aria-label={t('overview.routing')}>
             <div className="directory">
@@ -253,15 +324,20 @@ function Routing({ targets, target, tab }: { targets: Target[]; target: Target; 
                     <div className="toolbar signal-source">
                         <small>{t('overview.selected')}</small>
                         <strong className="truncate">{name(target)}</strong>
-                        <small className={target.online ? 'good' : ''}>
-                            {target.online ? t('common.online') : t('common.offline')}
-                        </small>
+                        <small className={online ? 'good' : ''}>{connection(target, t)}</small>
                     </div>
                 )}
-                <Signal horizontal={horizontal} source={source} online={target.online} lane={lane} active={!!active} />
+                <Signal
+                    horizontal={horizontal}
+                    source={source}
+                    online={online}
+                    lane={lane}
+                    count={keys.length}
+                    active={!!active}
+                />
             </div>
             <nav id="bereiche" aria-label={t('overview.sections', { name: name(target) })} className="routes">
-                {lanes.map((key, index) => (
+                {keys.map((key, index) => (
                     <Link
                         key={key}
                         href={`/systeme/${target.id}/${key}`}
@@ -275,7 +351,7 @@ function Routing({ targets, target, tab }: { targets: Target[]; target: Target; 
                             <strong>{labels[index][0]}</strong>
                             <small>
                                 {index === lane && active
-                                    ? target.online
+                                    ? online
                                         ? t('overview.running')
                                         : active.job.action.kind === 'agent_update'
                                           ? t('agent.restarting')
@@ -290,19 +366,22 @@ function Routing({ targets, target, tab }: { targets: Target[]; target: Target; 
     );
 }
 
-function Stats({ targets }: { targets: Target[] }) {
+function Stats({ targets, appliances }: Pick<Fleet, 'targets' | 'appliances'>) {
     const { t } = useTranslation();
     const open = targets.flatMap((t) => t.report.state.plan?.packages.updates ?? []);
     const unchecked = targets.filter((t) => !t.report.state.plan).length;
     return (
         <div className="page-meta">
-            <span className="toolbar">
-                <i className="dot good" />
-                {t('overview.online', {
-                    online: targets.filter((target) => target.online).length,
-                    total: targets.length,
-                })}
-            </span>
+            {targets.length > 0 && (
+                <span className="toolbar">
+                    <i className="dot good" />
+                    {t('overview.online', {
+                        online: targets.filter((target) => target.online).length,
+                        total: targets.length,
+                    })}
+                </span>
+            )}
+            {appliances.length > 0 && <span>{t('device.count', { count: appliances.length })}</span>}
             {unchecked < targets.length && (
                 <>
                     <span>{t('overview.aptUpdates', { count: open.length })}</span>
@@ -317,9 +396,9 @@ function Stats({ targets }: { targets: Target[] }) {
     );
 }
 
-export default function Overview({ fleet, system, tab, activity, runs = [] }: Props) {
+export default function Overview({ fleet, system, tab: requested, activity, runs = [] }: Props) {
     const { t } = useTranslation();
-    const targets = sorted(fleet.targets);
+    const targets = useMemo(() => sorted(systems(fleet)), [fleet, t]);
     const target = system ? targets.find((t) => t.id === system) : targets[0];
     if (!targets.length)
         return (
@@ -349,60 +428,71 @@ export default function Overview({ fleet, system, tab, activity, runs = [] }: Pr
                 </Empty>
             </main>
         );
-    const { last } = target.report.state;
+    const last = lastRun(target);
+    const tab = section(target, requested);
     return (
         <main id="content" className="overview">
             <Head title={system ? name(target) : t('nav.Overview')} />
             <div className="page-title between">
                 <h1>{t('nav.Overview')}</h1>
-                <Stats targets={targets} />
+                <Stats targets={fleet.targets} appliances={fleet.appliances} />
                 <Enrollment central={fleet.central} />
             </div>
             <Routing targets={targets} target={target} tab={tab} />
             <div className="workspace">
                 <aside className="metadata">
                     <div className="identity">
-                        <span className={`eyebrow ${target.online ? 'good' : ''}`}>
-                            {target.online ? t('common.online') : t('common.offline')}
+                        <span className={`eyebrow ${'online' in target && target.online ? 'good' : ''}`}>
+                            {connection(target, t)}
                         </span>
                         <h2>{name(target)}</h2>
                         <code>{target.host}</code>
                         <p>
-                            {target.report.os} · {target.report.arch}
+                            {'online' in target
+                                ? `${target.report.os} · ${target.report.arch}`
+                                : devices[target.report.kind].name}
                         </p>
                     </div>
-                    <Link
-                        href={`/systeme/${target.id}/laeufe`}
-                        preserveState
-                        preserveScroll
-                        className="last-run between"
-                        aria-current={tab === 'laeufe' ? 'page' : undefined}
-                    >
-                        <span>
-                            {t('overview.runs')}
-                            <small className="block">
-                                {last ? t('overview.last', { time: time(last.finished) }) : t('runs.empty')}
-                            </small>
-                        </span>
-                        <Icon icon="clock" />
-                    </Link>
+                    {'online' in target && (
+                        <Link
+                            href={`/systeme/${target.id}/laeufe`}
+                            preserveState
+                            preserveScroll
+                            className="last-run between"
+                            aria-current={tab === 'laeufe' ? 'page' : undefined}
+                        >
+                            <span>
+                                {t('overview.runs')}
+                                <small className="block">
+                                    {last ? t('overview.last', { time: time(last.finished) }) : t('runs.empty')}
+                                </small>
+                            </span>
+                            <Icon icon="clock" />
+                        </Link>
+                    )}
                     <ActivityChart activity={activity} />
                 </aside>
                 <div className="work" key={target.id}>
-                    <Transmission
-                        target={target}
-                        showLast={
-                            tab === 'laeufe' ||
-                            (tab === 'agent' &&
-                                last?.progress.job.action.kind === 'agent_update' &&
-                                last.result === 'success')
-                        }
-                    />
-                    <TargetNotes target={target} />
-                    {tab === 'pakete' && <Apt target={target} policy={fleet.automation.apt} />}
-                    {tab === 'dienste' && <Services target={target} />}
-                    {tab === 'agent' && <Agent target={target} />}
-                    {tab === 'docker' && <Compose target={target} />}
+                    {'online' in target ? (
+                        <>
+                            <Transmission
+                                target={target}
+                                showLast={
+                                    tab === 'laeufe' ||
+                                    (tab === 'agent' &&
+                                        last?.progress.job.action.kind === 'agent_update' &&
+                                        last.result === 'success')
+                                }
+                            />
+                            <TargetNotes target={target} />
+                            {tab === 'pakete' && <Apt target={target} policy={fleet.automation.apt} />}
+                            {tab === 'dienste' && <Services target={target} />}
+                            {tab === 'agent' && <Agent target={target} />}
+                            {tab === 'docker' && <Compose target={target} />}
+                        </>
+                    ) : (
+                        <AppliancePanel device={target} tab={tab} revision={fleet.config_revision} />
+                    )}
                     {tab === 'laeufe' && (
                         <>
                             <h2>{t('overview.recent')}</h2>

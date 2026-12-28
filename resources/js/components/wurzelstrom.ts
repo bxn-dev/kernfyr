@@ -1,4 +1,11 @@
-export type RootState = { source?: number; horizontal?: boolean; online?: boolean; lane: number; active?: boolean };
+export type RootState = {
+    source?: number;
+    horizontal?: boolean;
+    online?: boolean;
+    lane: number;
+    active?: boolean;
+    count?: number;
+};
 
 const cool = '#66dbff';
 const gold = '#ffb061';
@@ -6,12 +13,12 @@ const inset = 10;
 
 // Share the sampled curve between the glow, fibres and packets. Measuring
 // SVG paths during a scroll stalls the system list.
-function root(sourceX: number, width: number, height: number, index: number, horizontal: boolean) {
-    const dx = ((index + 0.5) * width) / 4 - sourceX;
+function root(sourceX: number, width: number, height: number, index: number, horizontal: boolean, count: number) {
+    const dx = ((index + 0.5) * width) / count - sourceX;
     const dy = height - 2 * inset;
     const distance = Math.hypot(dx, dy);
     const steps = Math.ceil(distance / 5);
-    // Longer branches turn outwards earlier so the four paths fan out even
+    // Longer branches turn outwards earlier so the paths fan out even
     // when the selected machine is at the far end of the list.
     const reach = Math.abs(dx) / width;
     const startX = horizontal ? 0.21 : 0.02 + 0.52 * reach;
@@ -95,7 +102,7 @@ export function drawRoots(
     screen: CanvasRenderingContext2D,
     screenWidth: number,
     screenHeight: number,
-    { source, horizontal = false, online = true, lane, active }: RootState,
+    { source, horizontal = false, online = true, lane, active, count = 4 }: RootState,
 ) {
     // Work in the same top-to-bottom coordinates for both layouts. Transpose
     // both layers when the machine list and the destinations flank the canvas.
@@ -132,8 +139,8 @@ export function drawRoots(
         }
     }
 
-    const streams = Array.from({ length: 4 }, (_, index) => ({
-        ...root(sourceX, width, height, index, horizontal),
+    const streams = Array.from({ length: count }, (_, index) => ({
+        ...root(sourceX, width, height, index, horizontal, count),
         index,
         lit: online && lane === index,
     }));

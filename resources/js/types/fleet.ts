@@ -68,6 +68,8 @@ export type Automation = {
 type AgentUpdate = { version: string; arch: string; size: number; sha256: string };
 type Task =
     | ({ kind: 'agent_update' } & AgentUpdate)
+    | { kind: 'appliance_scan' | 'appliance_backup' }
+    | { kind: 'appliance_upgrade'; name: string; from: string; to: string }
     | { kind: 'scan' | 'compose_scan' | 'inventory' }
     | { kind: 'upgrade' | 'compose_update' | 'compose_major' | 'install'; plan: string }
     | { kind: 'preview'; package: string }
@@ -88,14 +90,40 @@ export type Outcome = {
 };
 export type Activity = { recorded: number; result: Outcome['result'] };
 export type Run = { target: string; recorded: number; outcome: Outcome };
-export type Target = {
+type Host = {
     id: string;
     label: string;
     host: string;
     port: number;
+    seen: number;
+};
+export type ApplianceKind = 'opnsense' | 'home_assistant' | 'truenas' | 'unraid' | 'dsm' | 'pfsense' | 'openwrt';
+export type Component = {
+    id: string;
+    name: string;
+    installed: string;
+    latest: string | null;
+    status: 'unknown' | 'current' | 'ready' | 'pending' | 'blocked' | 'manual' | 'advisory';
+    reboot: boolean;
+    major: boolean;
+    train: string | null;
+    image?: { target: string; profile: string; filesystem: string; revision: string };
+    changes: { name: string; old: string; new: string; repository: string; reason: string }[];
+};
+export type Appliance = Host & {
+    backup_at: number | null;
+    report: {
+        kind: ApplianceKind;
+        plan: string | null;
+        inventory: { components: Component[] };
+        running: Progress | null;
+        last: Outcome | null;
+    };
+};
+export type System = Target | Appliance;
+export type Target = Host & {
     pin: string;
     online: boolean;
-    seen: number;
     queued: Job | null;
     notice: string | null;
     agent_update: AgentUpdate | null;
@@ -128,5 +156,6 @@ export type Fleet = {
     revision: string;
     config_revision: string;
     targets: Target[];
+    appliances: Appliance[];
 };
-export type Tab = 'pakete' | 'docker' | 'dienste' | 'laeufe' | 'agent';
+export type Tab = 'pakete' | 'docker' | 'dienste' | 'laeufe' | 'agent' | 'updates' | 'sicherung' | 'zugang';
