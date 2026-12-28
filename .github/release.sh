@@ -46,6 +46,16 @@ bash .github/check-tag.sh
 gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Kernfyr $tag" \
     --generate-notes --notes "Linux amd64 and arm64
 
+**Upgrading**
+
+In your existing Compose project, set the controller image to \`$image@$digest\` and run \`docker compose up -d\`. Keep the storage volume.
+
+For agents older than 0.6.0, [run the installer once](https://github.com/$GITHUB_REPOSITORY/blob/$tag/README.md#update-an-agent). Keep \`/var/lib/updater-agent\` to stay paired.
+
+For future updates, select a system and open **Agent** to approve the signed update. If the new agent cannot start or reconnect within 90 seconds, the previous version resumes.
+
+**New installation**
+
 Download \`compose.yaml\` and \`SHA256SUMS\` into an empty directory, then run:
 
     sha256sum -c SHA256SUMS && docker compose up -d
