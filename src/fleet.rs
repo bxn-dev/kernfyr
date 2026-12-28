@@ -1,4 +1,5 @@
 mod agents;
+pub(crate) mod appliances;
 pub(crate) mod planner;
 mod schedule;
 
@@ -40,6 +41,7 @@ struct Registry {
     // Agent progress must not invalidate an open editor.
     config_revision: Uuid,
     targets: BTreeMap<String, Target>,
+    appliances: BTreeMap<String, appliances::Appliance>,
     automation: planner::Automation,
 }
 
@@ -124,7 +126,8 @@ impl Fleet {
     pub async fn start(self: &Arc<Self>) -> laravel::Result<()> {
         prune().await?;
         self.live.lock().await.automation = planner::Automation::load().await?;
-        let records = db::query!("SELECT * FROM targets")
+        appliances::load(self).await?;
+        let records = db::query!("SELECT * FROM targets WHERE access IS NULL")
             .select_as::<Stored>()
             .await?;
         for row in records {
@@ -382,7 +385,8 @@ pub async fn snapshot(fleet: &Fleet, since: Option<&str>) -> Value {
         agent_update: Option<&'a AgentUpdate>,
     }
 
-    let registry = fleet.live.lock().await;
+    let mut registry = fleet.live.lock().await;
+    registry.expire_device_plans(now());
     if since.is_some_and(|s| s == registry.revision.to_string()) {
         return json!({ "revision": registry.revision });
     }
@@ -393,6 +397,7 @@ pub async fn snapshot(fleet: &Fleet, since: Option<&str>) -> Value {
             target,
             agent_update: fleet.agents.offer(&target.report),
         }).collect::<Vec<_>>(),
+        "appliances": registry.appliances.values().collect::<Vec<_>>(),
         "automation": registry.automation,
         "central": {
             "pin": fleet.identity.pin.to_string(),
@@ -453,15 +458,19 @@ pub async fn enroll(fleet: Inject<Fleet>, request: Request) -> laravel::Result<R
     }
     let duplicate = || problem(409, "Adresse oder Agent ist bereits eingerichtet.");
     let fingerprint = pin.to_string();
-    if fleet
-        .live
-        .lock()
-        .await
-        .targets
-        .values()
-        .any(|t| t.pin == fingerprint || (t.host == host && t.port == port))
     {
-        return Ok(duplicate());
+        let registry = fleet.live.lock().await;
+        if registry
+            .targets
+            .values()
+            .any(|t| t.pin == fingerprint || (t.host == host && t.port == port))
+            || registry
+                .appliances
+                .values()
+                .any(|t| t.host == host && t.port == port)
+        {
+            return Ok(duplicate());
+        }
     }
     let Ok(mut channel) = fleet.identity.connect(&host, port, pin).await else {
         return Ok(problem(
@@ -779,10 +788,12 @@ pub async fn remove(
 ) -> laravel::Result<Response> {
     let problem = form_errors(&request, "action");
     let mut registry = fleet.live.lock().await;
-    let Some(target) = registry.targets.get(&id) else {
-        return Ok(problem(404, "Zielsystem nicht gefunden."));
+    let busy = match (registry.targets.get(&id), registry.appliances.get(&id)) {
+        (Some(target), _) => target.online && target.busy(),
+        (_, Some(appliance)) => appliance.busy(),
+        _ => return Ok(problem(404, "Zielsystem nicht gefunden.")),
     };
-    if target.online && target.busy() {
+    if busy {
         return Ok(problem(409, "Warte, bis der Auftrag abgeschlossen ist."));
     }
     let mut automation = registry.automation.clone();
@@ -800,6 +811,7 @@ pub async fn remove(
     .await?;
     registry.automation = automation;
     registry.targets.remove(&id);
+    registry.appliances.remove(&id);
     registry.revision = Uuid::new_v4();
     registry.config_revision = registry.revision;
     if let Some(page) = visit(&request) {

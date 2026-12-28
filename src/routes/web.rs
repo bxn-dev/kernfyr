@@ -13,6 +13,9 @@ pub fn routes(route: &mut Router) {
         route.get("/", systems::index);
         route.get("/systeme/{id}/{tab?}", systems::show);
         route.post("/systeme", fleet::enroll);
+        route.post("/appliances", fleet::appliances::store);
+        route.put("/appliances/{id}", fleet::appliances::update);
+        route.post("/appliances/{id}/auftraege", fleet::appliances::dispatch);
         route.delete("/systeme/{id}", fleet::remove);
         route.post("/systeme/{id}/auftraege", fleet::dispatch);
         route.post("/systeme/{id}/stacks", fleet::deploy);
@@ -32,6 +35,10 @@ pub fn routes(route: &mut Router) {
         route.post("/api/logout", auth::logout);
         route.get("/api/fleet", fleet::overview);
         route.post("/api/targets", fleet::enroll);
+        route.post("/api/appliances", fleet::appliances::store);
+        route.put("/api/appliances/{id}", fleet::appliances::update);
+        route.post("/api/appliances/{id}/jobs", fleet::appliances::dispatch);
+        route.get("/api/appliances/{id}/backup", fleet::appliances::backup);
         route.post("/api/targets/{id}/jobs", fleet::dispatch);
         route.post("/api/targets/{id}/deploy", fleet::deploy);
         route.post("/api/targets/{id}/packages", fleet::search);

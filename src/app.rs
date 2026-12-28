@@ -45,6 +45,14 @@ pub fn configure() -> ApplicationBuilder {
             });
         })
         .with_errors(|errors, _| {
-            errors.dont_flash(["compose", "env"]);
+            errors.dont_flash([
+                "compose",
+                "env",
+                "access",
+                "secret",
+                "privacy",
+                "backup_password",
+                "username",
+            ]);
         })
 }

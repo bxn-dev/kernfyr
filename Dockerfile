@@ -36,8 +36,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 FROM debian:bookworm-slim
 RUN apt-get update --error-on=any && \
-    apt-get install -y --no-install-recommends libssl3 curl ca-certificates && \
+    apt-get install -y --no-install-recommends libssl3 curl ca-certificates openssh-client snmp && \
     rm -rf /var/lib/apt/lists/* && \
+    useradd --system --uid 10001 --user-group --home-dir /app --no-create-home --shell /usr/sbin/nologin kernfyr && \
     install -d -o 10001 -g 10001 -m 700 /app/storage
 WORKDIR /app
 COPY --from=build /out/ ./

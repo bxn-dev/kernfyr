@@ -40,7 +40,10 @@ pub async fn show(
     request: Request,
 ) -> laravel::Result<Page> {
     let tab = tab.as_deref().unwrap_or("pakete");
-    if !matches!(tab, "pakete" | "docker" | "dienste" | "laeufe" | "agent") {
+    if !matches!(
+        tab,
+        "pakete" | "docker" | "dienste" | "laeufe" | "agent" | "updates" | "sicherung" | "zugang"
+    ) {
         laravel::abort!(404);
     }
     let mut props = props! { system, tab, activity => inertia::lazy(activity) };

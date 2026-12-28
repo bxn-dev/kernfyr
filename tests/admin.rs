@@ -1,5 +1,8 @@
 use laravel::testing::prelude::*;
 
+#[path = "admin/appliances.rs"]
+mod appliances;
+
 fn application() -> Application {
     application_with_language("de_DE.UTF-8")
 }
