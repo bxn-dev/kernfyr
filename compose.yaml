@@ -8,6 +8,7 @@ services:
       - "${UPDATER_BIND:-127.0.0.1}:${UPDATER_PORT:-8080}:8000"
     environment:
       APP_URL: "${APP_URL:-http://127.0.0.1:8080}"
+      LANG: "${LANG:-en}"
     volumes:
       - storage:/app/storage
     read_only: true

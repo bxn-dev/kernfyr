@@ -1,5 +1,6 @@
 import { Link, useForm, useHttp } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
+import { Trans, useTranslation } from 'react-i18next';
 import { available, current, name, pending, securityUpdates, time } from '@/fleet';
 import type { AptPolicy, Plan, Target } from '@/types/fleet';
 import { Actions, Dialog, Empty, ErrorMessage, Search } from './Controls';
@@ -7,6 +8,7 @@ import { Icon } from './Icon';
 import { Approval, JobButton, Packages, Removals, usePending } from './Operations';
 
 function Suggestions({ id, prefix, pick }: { id: string; prefix: string; pick: (value: string) => void }) {
+    const { t } = useTranslation();
     const { post, cancel } = useHttp<{ prefix: string }, { names: string[] }>({ prefix });
     const [names, setNames] = useState<string[]>();
     const [error, setError] = useState(false);
@@ -31,9 +33,9 @@ function Suggestions({ id, prefix, pick }: { id: string; prefix: string; pick: (
     return (
         <div className="suggestions" aria-live="polite">
             {error ? (
-                <p>Paketsuche nicht verfügbar. Du kannst den Paketnamen direkt eingeben.</p>
+                <p>{t('apt.unavailable')}</p>
             ) : names?.length === 0 ? (
-                <p>Keine passenden Pakete.</p>
+                <p>{t('apt.noMatches')}</p>
             ) : (
                 names?.map((pkg) => (
                     <button key={pkg} type="button" className="small" onClick={() => pick(pkg)}>
@@ -46,13 +48,14 @@ function Suggestions({ id, prefix, pick }: { id: string; prefix: string; pick: (
 }
 
 function Preview({ target, close, done }: { target: Target; close: () => void; done: () => void }) {
+    const { t } = useTranslation();
     const form = useForm({ action: 'preview', package: '' });
     const job = usePending(target, done);
     const prefix = form.data.package.trim();
     const [picked, setPicked] = useState(false);
     const locked = form.processing || job.waiting;
     return (
-        <Dialog title="Paket installieren" close={close}>
+        <Dialog title={t('apt.install')} close={close}>
             <form
                 autoComplete="off"
                 onSubmit={(event) => {
@@ -66,10 +69,10 @@ function Preview({ target, close, done }: { target: Target; close: () => void; d
             >
                 <p>APT · {name(target)}</p>
                 <label>
-                    Paketname
+                    {t('apt.package')}
                     <input
                         type="search"
-                        placeholder="z. B. htop"
+                        placeholder={t('apt.example')}
                         minLength={2}
                         maxLength={255}
                         required
@@ -97,7 +100,7 @@ function Preview({ target, close, done }: { target: Target; close: () => void; d
                 <ErrorMessage>{form.errors.action || job.error}</ErrorMessage>
                 {job.waiting && <p role="status">{job.step}</p>}
                 <Actions
-                    label={locked ? 'Prüfe …' : 'Installation prüfen'}
+                    label={locked ? t('apt.checking') : t('apt.preview')}
                     disabled={locked || !available(target)}
                     cancel={close}
                 />
@@ -119,6 +122,7 @@ function ApprovePlan({
     close: () => void;
     policy: AptPolicy;
 }) {
+    const { t } = useTranslation();
     const { plan, package: pkg, policy: allowed } = review;
     const { updates, removals } = plan.packages;
     const { state } = target.report;
@@ -128,23 +132,19 @@ function ApprovePlan({
           allowed.autoremove !== policy.autoremove ||
           allowed.autoclean !== policy.autoclean ||
           allowed.allow_removals !== policy.allow_removals;
-    const cleanup = [
-        allowed.autoremove && 'verwaiste Abhängigkeiten entfernen',
-        allowed.autoclean && 'veraltete Downloads löschen',
-    ].filter(Boolean);
     return (
         <Approval
             target={target}
-            title={pkg ? 'Installation prüfen' : 'Update freigeben'}
+            title={pkg ? t('apt.preview') : t('apt.approve')}
             task={pkg ? { action: 'install', plan: plan.id } : { action: 'upgrade', plan: plan.id, apt: allowed }}
             close={close}
             stale={stale}
             label={
                 pkg
-                    ? 'Jetzt installieren'
+                    ? t('apt.installNow')
                     : removals?.length
-                      ? 'Update starten'
-                      : `${updates.length} ${updates.length === 1 ? 'Paket' : 'Pakete'} installieren`
+                      ? t('apt.start')
+                      : t('apt.installCount', { count: updates.length })
             }
         >
             <p>
@@ -153,18 +153,27 @@ function ApprovePlan({
                         <b>{pkg}</b> ·{' '}
                     </>
                 )}
-                Geprüft: {time(plan.checked)}
+                {t('common.checked', { time: time(plan.checked) })}
             </p>
-            <div className="review" tabIndex={0} role="region" aria-label="Geplante Paketänderungen">
-                <Removals list={removals} title="Für das Update entfernen" />
+            <div className="review" tabIndex={0} role="region" aria-label={t('apt.planned')}>
+                <Removals list={removals} title={t('apt.removals')} />
                 <Packages list={updates} />
             </div>
-            {!pkg && cleanup.length > 0 && <p>Danach systemweit {cleanup.join(' und ')}, auch bei einem Fehler.</p>}
+            {!pkg && (allowed.autoremove || allowed.autoclean) && (
+                <p>
+                    {allowed.autoremove && allowed.autoclean
+                        ? t('apt.cleanup')
+                        : allowed.autoremove
+                          ? t('apt.autoremove')
+                          : t('apt.autoclean')}
+                </p>
+            )}
         </Approval>
     );
 }
 
 export function Apt({ target, policy }: { target: Target; policy: AptPolicy }) {
+    const { t } = useTranslation();
     const [preview, setPreview] = useState(false);
     const [review, setReview] = useState<Review>();
     const [search, setSearch] = useState('');
@@ -188,18 +197,20 @@ export function Apt({ target, policy }: { target: Target; policy: AptPolicy }) {
         <>
             <div className="between">
                 <div>
-                    <h2>Pakete {changes?.method === 'full_upgrade' && <code>· full-upgrade</code>}</h2>
-                    {plan && <small>Geprüft: {time(plan.checked)}</small>}
+                    <h2>
+                        {t('common.packages')} {changes?.method === 'full_upgrade' && <code>· full-upgrade</code>}
+                    </h2>
+                    {plan && <small>{t('common.checked', { time: time(plan.checked) })}</small>}
                 </div>
                 <div className="toolbar flex-wrap">
                     {target.report.inventory && (
                         <button disabled={!available(target)} onClick={() => setPreview(true)}>
                             <Icon icon="plus" />
-                            Paket installieren
+                            {t('apt.install')}
                         </button>
                     )}
                     <JobButton task={{ action: 'scan' }} icon="scan" target={target}>
-                        Neu prüfen
+                        {t('apt.check')}
                     </JobButton>
                     {plan && pending(target) > 0 && (
                         <button
@@ -208,7 +219,7 @@ export function Apt({ target, policy }: { target: Target; policy: AptPolicy }) {
                             onClick={() => setReview({ plan, policy })}
                         >
                             <Icon icon="download" />
-                            Aktualisieren
+                            {t('apt.update')}
                         </button>
                     )}
                 </div>
@@ -216,75 +227,68 @@ export function Apt({ target, policy }: { target: Target; policy: AptPolicy }) {
             {install && (
                 <div className="between notice">
                     <span>
-                        <code>{install.package}</code> · Installation vorbereitet
+                        <code>{install.package}</code> · {t('apt.ready')}
                     </span>
                     <button className="small" disabled={!available(target)} onClick={showInstall}>
-                        Ansehen <Icon icon="next" />
+                        {t('apt.review')} <Icon icon="next" />
                     </button>
                 </div>
             )}
             {blocked && (
                 <p className="notice warn">
-                    Update gestoppt: Paketentfernungen sind in den{' '}
-                    <Link className="text-link" href="/einstellungen">
-                        Einstellungen
-                    </Link>{' '}
-                    deaktiviert.
+                    <Trans
+                        i18nKey="apt.blocked"
+                        components={{ settings: <Link className="text-link" href="/einstellungen" /> }}
+                    />
                 </p>
             )}
             {updating && !packages.length && !changes?.removals?.length && !search ? (
-                <p role="status">Die Paketliste wird nach dem Lauf aktualisiert.</p>
+                <p role="status">{t('apt.refresh')}</p>
             ) : changes ? (
                 <>
                     <Removals
                         list={changes.removals}
-                        title={
-                            changes.method === 'autoremove' ? 'Verwaiste Abhängigkeiten' : 'Für das Update entfernen'
-                        }
+                        title={changes.method === 'autoremove' ? t('apt.orphans') : t('apt.removals')}
                     />
                     {changes.held.length > 0 && (
                         <p>
-                            <b>Gehalten:</b> {changes.held.join(', ')}
+                            <b>{t('apt.held')}</b> {changes.held.join(', ')}
                         </p>
                     )}
                     {changes.kept.length > 0 && (
                         <p>
-                            <b>Von APT zurückgestellt:</b> {changes.kept.join(', ')}
+                            <b>{t('apt.kept')}</b> {changes.kept.join(', ')}
                         </p>
                     )}
                     {changes.updates.length > 0 ? (
                         <>
                             <div className="between">
                                 <span>
-                                    {changes.updates.length} aktualisierbar ·{' '}
+                                    {t('apt.available', { count: changes.updates.length })} ·{' '}
                                     <b className={changes.updates.some((pkg) => pkg.security) ? 'warn' : ''}>
                                         {securityUpdates(changes.updates)}
                                     </b>
                                 </span>
                                 {(changes.updates.length > 8 || search) && (
-                                    <Search label="Paket suchen" value={search} onChange={setSearch} />
+                                    <Search label={t('apt.search')} value={search} onChange={setSearch} />
                                 )}
                             </div>
-                            {packages.length ? <Packages list={packages} /> : <p>Kein Paket gefunden.</p>}
+                            {packages.length ? <Packages list={packages} /> : <p>{t('apt.noMatches')}</p>}
                         </>
                     ) : (
                         !changes.removals?.length &&
                         (excluded ? (
-                            <Empty icon="warning" title="Pakete ausgenommen">
-                                <p>
-                                    {changes.kept.length
-                                        ? 'Prüfe die zurückgestellten Pakete auf dem Gast.'
-                                        : 'Der Agent ändert keine gehaltenen Pakete.'}
-                                </p>
+                            <Empty icon="warning" title={t('apt.excluded')}>
+                                <p>{changes.kept.length ? t('apt.keptHelp') : t('apt.heldHelp')}</p>
                             </Empty>
                         ) : (
-                            <Empty icon="confirm" title="Keine offenen Paketupdates" />
+                            <Empty icon="confirm" title={t('apt.current')} />
                         ))
                     )}
                 </>
             ) : (
-                <Empty icon="scan" title="Noch keine Paketprüfung">
-                    <p>Wähle „Neu prüfen“, um nach Updates zu suchen.</p>
+                <Empty icon="scan" title={t('apt.unchecked')}>
+                    <p>{t('apt.checkHelp')}</p>
                 </Empty>
             )}
             {preview && <Preview target={target} close={() => setPreview(false)} done={showInstall} />}
@@ -296,36 +300,40 @@ export function Apt({ target, policy }: { target: Target; policy: AptPolicy }) {
 }
 
 export function Services({ target }: { target: Target }) {
+    const { t } = useTranslation();
     const [search, setSearch] = useState('');
     const inventory = target.report.inventory;
-    if (!inventory) return <p>Aktualisiere den Agenten über „System hinzufügen“.</p>;
+    if (!inventory) return <p>{t('services.updateAgent')}</p>;
     const { checked, services } = inventory;
     const filtered = services?.filter((s) => s.unit.toLowerCase().includes(search.toLowerCase().trim()));
     return (
         <>
             <div className="between">
                 <div>
-                    <h2>systemd-Dienste</h2>
-                    <small>Stand: {time(checked)}</small>
+                    <h2>{t('services.title')}</h2>
+                    <small>{t('common.asOf', { time: time(checked) })}</small>
                 </div>
                 <JobButton task={{ action: 'inventory' }} icon="reload" target={target}>
-                    Bestand einlesen
+                    {t('services.scan')}
                 </JobButton>
             </div>
             {services && filtered ? (
                 <>
                     <div className="between">
                         <strong>
-                            {services.filter((s) => s.active).length} von {services.length} aktiv
+                            {t('services.status', {
+                                active: services.filter((s) => s.active).length,
+                                total: services.length,
+                            })}
                         </strong>
-                        <Search label="Dienst suchen" value={search} onChange={setSearch} />
+                        <Search label={t('services.search')} value={search} onChange={setSearch} />
                     </div>
                     <div className="units">
                         {filtered.map((s) => (
                             <div className="between" key={s.unit}>
                                 <code>{s.unit}</code>
                                 {s.active ? (
-                                    <span className="good">Aktiv</span>
+                                    <span className="good">{t('services.active')}</span>
                                 ) : (
                                     <JobButton
                                         variant="small"
@@ -333,16 +341,17 @@ export function Services({ target }: { target: Target }) {
                                         icon="play"
                                         target={target}
                                     >
-                                        Starten<span className="sr-only"> · {s.unit}</span>
+                                        {t('common.start')}
+                                        <span className="sr-only"> · {s.unit}</span>
                                     </JobButton>
                                 )}
                             </div>
                         ))}
-                        {!filtered.length && <p>Kein Dienst gefunden.</p>}
+                        {!filtered.length && <p>{t('services.noMatches')}</p>}
                     </div>
                 </>
             ) : (
-                <p>Dienste nicht verfügbar. Lies den Bestand erneut ein.</p>
+                <p>{t('services.unavailable')}</p>
             )}
         </>
     );

@@ -1,10 +1,12 @@
 import { useForm } from '@inertiajs/react';
 import { useState } from 'react';
+import { Trans, useTranslation } from 'react-i18next';
 import type { Fleet } from '@/types/fleet';
 import { Actions, Dialog, ErrorMessage } from './Controls';
 import { Icon } from './Icon';
 
 function Installer({ central, next }: { central: Fleet['central']; next: () => void }) {
+    const { t } = useTranslation();
     const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
     const [local, setLocal] = useState(loopback);
     const [copy, setCopy] = useState('');
@@ -16,25 +18,30 @@ function Installer({ central, next }: { central: Fleet['central']; next: () => v
     async function copyCommand() {
         try {
             await navigator.clipboard.writeText(command);
-            setCopy('Kopiert');
+            setCopy(t('enroll.copied'));
         } catch {
-            setCopy('Markiere und kopiere den Befehl direkt.');
+            setCopy(t('enroll.manualCopy'));
         }
     }
 
     return (
         <>
             <p>
-                Installiere den Agenten als root auf dem Gast. Gib TCP-Port <code>9443</code> nur für die Zentrale frei.
+                <Trans i18nKey="enroll.install" components={{ code: <code /> }} />
             </p>
             <details>
-                <summary>Unterstützte Systeme</summary>
+                <summary>{t('enroll.supported')}</summary>
+                <ul className="list-disc ps-5">
+                    <li>Debian 12/13</li>
+                    <li>Ubuntu 22.04/24.04/26.04/26.10</li>
+                    <li>Proxmox VE 8/9</li>
+                    <li>Raspberry Pi OS 12/13</li>
+                </ul>
                 <p>
-                    Debian 12/13, Ubuntu 22.04/24.04/26.04/26.10, Proxmox VE 8/9 und Raspberry Pi OS 12/13 mit systemd
-                    und <code>libssl.so.3</code> (Ubuntu 26.10: <code>libssl3t64</code>).
+                    <Trans i18nKey="enroll.requirements" components={{ code: <code /> }} />
                 </p>
             </details>
-            <div className="segments" role="group" aria-label="Installationsart">
+            <div className="segments" role="group" aria-label={t('enroll.method')}>
                 <button
                     aria-pressed={!local}
                     onClick={() => {
@@ -42,7 +49,7 @@ function Installer({ central, next }: { central: Fleet['central']; next: () => v
                         setCopy('');
                     }}
                 >
-                    Per Download
+                    {t('enroll.download')}
                 </button>
                 <button
                     aria-pressed={local}
@@ -51,14 +58,13 @@ function Installer({ central, next }: { central: Fleet['central']; next: () => v
                         setCopy('');
                     }}
                 >
-                    Lokale Dateien
+                    {t('enroll.local')}
                 </button>
             </div>
             {local ? (
                 <>
                     <p>
-                        Kopiere <code>install.sh</code> und den passenden Agenten in ein Verzeichnis. Die Architektur
-                        zeigt <code>dpkg --print-architecture</code>.
+                        <Trans i18nKey="enroll.files" components={{ code: <code /> }} />
                     </p>
                     <div className="toolbar flex-wrap">
                         {['install.sh', 'amd64', 'arm64', 'armhf'].map((file) => (
@@ -76,28 +82,32 @@ function Installer({ central, next }: { central: Fleet['central']; next: () => v
                 </>
             ) : (
                 <p>
-                    Das Skript lädt den passenden Agenten (amd64, arm64, armhf) mit <code>curl</code> von{' '}
-                    <code>{location.origin}</code>.
-                    {loopback && ' Diese Adresse ist nur lokal erreichbar. Nutze ohne Tunnel „Lokale Dateien“.'}
+                    <Trans
+                        i18nKey="enroll.remote"
+                        values={{ origin: location.origin }}
+                        components={{ code: <code /> }}
+                    />
+                    {loopback && ` ${t('enroll.loopback')}`}
                 </p>
             )}
             <div className="command">
                 <pre tabIndex={0}>{command}</pre>
                 <button className="plain small" onClick={() => void copyCommand()}>
-                    <Icon icon="copy" /> <span role="status">{copy || 'Befehl kopieren'}</span>
+                    <Icon icon="copy" /> <span role="status">{copy || t('enroll.copy')}</span>
                 </button>
             </div>
-            <p>Den ausgegebenen Fingerabdruck des Agenten brauchst du im nächsten Schritt.</p>
+            <p>{t('enroll.keepFingerprint')}</p>
             <div className="actions">
                 <button className="primary" onClick={next}>
-                    Weiter <Icon icon="arrow" />
+                    {t('common.next')} <Icon icon="arrow" />
                 </button>
             </div>
         </>
     );
 }
 
-export function Enrollment({ central, label = 'System hinzufügen' }: { central: Fleet['central']; label?: string }) {
+export function Enrollment({ central, label }: { central: Fleet['central']; label?: string }) {
+    const { t } = useTranslation();
     const [step, setStep] = useState(0);
     const form = useForm({ host: '', port: '9443', label: '', pin: '' });
     function close() {
@@ -108,17 +118,17 @@ export function Enrollment({ central, label = 'System hinzufügen' }: { central:
         <>
             <button className="primary" onClick={() => setStep(1)}>
                 <Icon icon="plus" />
-                {label}
+                {label ?? t('enroll.add')}
             </button>
             {step > 0 && (
-                <Dialog title="System hinzufügen" close={close}>
+                <Dialog title={t('enroll.add')} close={close}>
                     <div className="steps">
                         <button aria-current={step === 1 ? 'step' : undefined} onClick={() => setStep(1)}>
-                            01 Installation
+                            01 {t('enroll.installation')}
                         </button>
                         <Icon icon="next" size={15} />
                         <button aria-current={step === 2 ? 'step' : undefined} onClick={() => setStep(2)}>
-                            02 Verbindung
+                            02 {t('agent.connection')}
                         </button>
                     </div>
                     {step === 1 ? (
@@ -131,10 +141,10 @@ export function Enrollment({ central, label = 'System hinzufügen' }: { central:
                                 form.post('/systeme', { onSuccess: close });
                             }}
                         >
-                            <p>Gib die Adresse an, unter der die Zentrale den Agenten erreicht.</p>
+                            <p>{t('enroll.address')}</p>
                             <div className="grid grid-cols-[1fr_6rem] gap-3">
                                 <label>
-                                    IP-Adresse oder DNS-Name
+                                    {t('enroll.host')}
                                     <input
                                         required
                                         maxLength={253}
@@ -146,7 +156,7 @@ export function Enrollment({ central, label = 'System hinzufügen' }: { central:
                                     />
                                 </label>
                                 <label>
-                                    Port
+                                    {t('enroll.port')}
                                     <input
                                         type="number"
                                         inputMode="numeric"
@@ -159,34 +169,34 @@ export function Enrollment({ central, label = 'System hinzufügen' }: { central:
                                 </label>
                             </div>
                             <label>
-                                Anzeigename <span>(optional)</span>
+                                {t('enroll.displayName')} <span>{t('common.optional')}</span>
                                 <input
                                     maxLength={64}
-                                    placeholder="Hostname des Gasts"
+                                    placeholder={t('enroll.hostname')}
                                     value={form.data.label}
                                     onChange={(e) => form.setData('label', e.target.value)}
                                 />
                             </label>
                             <label>
-                                Fingerabdruck des Agenten
+                                {t('enroll.fingerprint')}
                                 <textarea
                                     required
                                     rows={2}
                                     spellCheck={false}
-                                    placeholder="SHA-256 aus der Installation"
+                                    placeholder={t('enroll.sha')}
                                     value={form.data.pin}
                                     onChange={(e) => form.setData('pin', e.target.value)}
                                 />
                             </label>
                             <p>
-                                Auf dem Gast erneut anzeigen: <code>updater-agent identity</code> als root.
+                                <Trans i18nKey="enroll.identity" components={{ code: <code /> }} />
                             </p>
                             <ErrorMessage>{form.errors.host}</ErrorMessage>
                             <Actions
                                 cancel={() => setStep(1)}
                                 back
                                 disabled={form.processing}
-                                label={form.processing ? 'Verbinde …' : 'Verbinden'}
+                                label={form.processing ? t('enroll.connecting') : t('enroll.connect')}
                             />
                         </form>
                     )}

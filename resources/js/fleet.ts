@@ -1,23 +1,45 @@
+import i18n from 'i18next';
+import { translateMessage } from '@/messages';
 import type { Job, Outcome, Package, Stack, Target } from '@/types/fleet';
 
-const date = new Intl.DateTimeFormat('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+function formats(language: string) {
+    const weekday = new Intl.DateTimeFormat(language, { weekday: 'short' });
+    return {
+        date: new Intl.DateTimeFormat(language, {
+            day: '2-digit',
+            month: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+        }),
+        collator: new Intl.Collator(language, { numeric: true }),
+        // Schedules use ISO weekday numbers. January 1, 2024 was a Monday.
+        days: Array.from({ length: 7 }, (_, index) => weekday.format(new Date(2024, 0, index + 1))),
+    };
+}
+
+let format = formats(i18n.language);
+i18n.on('languageChanged', (language) => {
+    format = formats(language);
+});
 
 export function configHeaders(revision: string) {
     return { 'X-Updater-Config': revision };
 }
 
 export function time(seconds: number) {
-    return date.format(seconds * 1000);
+    return format.date.format(seconds * 1000);
+}
+
+export function weekdays() {
+    return format.days;
 }
 
 export function name(target: Target) {
     return target.label || target.report.hostname || target.host;
 }
 
-const collator = new Intl.Collator('de', { numeric: true });
-
 export function sorted(targets: Target[]) {
-    return [...targets].sort((a, b) => collator.compare(name(a), name(b)));
+    return [...targets].sort((a, b) => format.collator.compare(name(a), name(b)));
 }
 
 export function matches(target: Target, query: string) {
@@ -60,7 +82,7 @@ export function pending({ report: { state } }: Target) {
 
 export function securityUpdates(updates: Package[]) {
     const count = updates.filter((pkg) => pkg.security).length;
-    return `${count} ${count === 1 ? 'Sicherheitsupdate' : 'Sicherheitsupdates'}`;
+    return i18n.t('common.security', { count });
 }
 
 export function proposals(stacks: Stack[]) {
@@ -71,42 +93,30 @@ export function proposals(stacks: Stack[]) {
     );
 }
 
-export const results = { success: 'Erfolgreich', error: 'Fehlgeschlagen', unknown: 'Unklar' };
-
 export function jobTitle({ action }: Job) {
     switch (action.kind) {
         case 'maintenance':
-            return `${action.name} · ${action.mode === 'check' ? 'Prüfung' : 'Update'}`;
-        case 'scan':
-            return 'Paketprüfung';
-        case 'upgrade':
-            return 'Paketupdate';
-        case 'compose_scan':
-            return 'Docker-Prüfung';
-        case 'compose_update':
-            return 'Stack-Update';
-        case 'compose_major':
-            return 'Major-Update';
-        case 'inventory':
-            return 'Bestandsaufnahme';
+            return i18n.t(`tasks.${action.mode}`, { name: action.name });
         case 'preview':
-            return `Installation prüfen · ${action.package}`;
-        case 'install':
-            return 'Paketinstallation';
+            return i18n.t('tasks.preview', { name: action.package });
         case 'start_service':
-            return `Dienst starten · ${action.unit}`;
+            return i18n.t('tasks.start_service', { name: action.unit });
         case 'start_stack':
-            return `Container starten · ${action.project}${action.service ? `/${action.service}` : ''}`;
+            return i18n.t('tasks.start_stack', {
+                name: action.service ? `${action.project}/${action.service}` : action.project,
+            });
         case 'deploy':
-            return `Stack bereitstellen · ${action.project}`;
+            return i18n.t('tasks.deploy', { name: action.project });
+        default:
+            return i18n.t(`tasks.${action.kind}`);
     }
 }
 
 export function current(target: Target) {
     const { running, pending_ack, last } = target.report.state;
-    if (running) return { job: running.job, step: running.step, started: running.started };
-    if (target.queued) return { job: target.queued, step: 'An Agent gesendet', started: null };
-    if (pending_ack && last) return { ...last.progress, step: 'Bestätigung ausstehend' };
+    if (running) return { ...running, step: translateMessage(i18n.t, running.step) };
+    if (target.queued) return { job: target.queued, step: i18n.t('tasks.queued'), started: null };
+    if (pending_ack && last) return { ...last.progress, step: i18n.t('tasks.pending') };
     return null;
 }
 

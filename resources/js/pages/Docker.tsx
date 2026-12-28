@@ -1,5 +1,6 @@
 import { Head, Link } from '@inertiajs/react';
 import { useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Compose } from '@/components/Compose';
 import { Empty, Search } from '@/components/Controls';
 import { DockerMap, useDockerMap } from '@/components/DockerMap';
@@ -12,6 +13,7 @@ import type { Fleet } from '@/types/fleet';
 type Props = { fleet: Fleet; system: string | null; project: string | null };
 
 export default function Docker({ fleet, system, project }: Props) {
+    const { t } = useTranslation();
     const [search, setSearch] = useState('');
     const inspector = useRef<HTMLElement>(null);
     const target = fleet.targets.find((t) => t.id === system);
@@ -28,52 +30,54 @@ export default function Docker({ fleet, system, project }: Props) {
     }, [system, project]);
     return (
         <main id="content" className="docker-page">
-            <Head title={project ? `${project} · Docker` : 'Docker'} />
+            <Head title={project ? `${project} · ${t('nav.Docker')}` : t('nav.Docker')} />
             <div className="page-title between">
                 <div className="page-meta">
-                    <h1>Docker</h1>
-                    <span>
-                        {fleet.targets.length} {fleet.targets.length === 1 ? 'Maschine' : 'Maschinen'}
-                    </span>
-                    <span>
-                        {stackCount} {stackCount === 1 ? 'Stack' : 'Stacks'}
-                    </span>
-                    <span className={updates ? 'warn' : ''}>
-                        {updates} {updates === 1 ? 'Update' : 'Updates'}
-                    </span>
+                    <h1>{t('nav.Docker')}</h1>
+                    <span>{t('map.machines', { count: fleet.targets.length })}</span>
+                    <span>{t('common.stackCount', { count: stackCount })}</span>
+                    <span className={updates ? 'warn' : ''}>{t('common.updates', { count: updates })}</span>
                 </div>
-                {fleet.targets.length > 0 && (
-                    <Search label="Maschine, Stack oder Image" value={search} onChange={setSearch} />
-                )}
+                {fleet.targets.length > 0 && <Search label={t('map.search')} value={search} onChange={setSearch} />}
             </div>
             <div className={`map-layout ${system ? 'with-inspector' : ''}`}>
                 {machines.length ? (
                     <DockerMap machines={machines} system={system} project={project} />
                 ) : search ? (
-                    <Empty icon="search" title="Keine Treffer">
-                        <button onClick={() => setSearch('')}>Suche löschen</button>
+                    <Empty icon="search" title={t('map.noMatches')}>
+                        <button onClick={() => setSearch('')}>{t('map.clear')}</button>
                     </Empty>
                 ) : (
-                    <Empty icon="layers" title="Noch keine Maschinen">
-                        <p>Verbinde einen Gast. Die Docker-Prüfung liest seine Compose-Stacks ein.</p>
+                    <Empty icon="layers" title={t('map.empty')}>
+                        <p>{t('map.connect')}</p>
                         <Enrollment central={fleet.central} />
                     </Empty>
                 )}
                 {system && (
-                    <aside className="inspector" key={system} ref={inspector} tabIndex={-1} aria-label="Docker-Details">
+                    <aside
+                        className="inspector"
+                        key={system}
+                        ref={inspector}
+                        tabIndex={-1}
+                        aria-label={t('map.details')}
+                    >
                         <div className="between">
                             <div>
                                 <span className="eyebrow">
-                                    {target?.online ? 'Online' : target ? 'Offline' : 'Entfernt'}
+                                    {target?.online
+                                        ? t('common.online')
+                                        : target
+                                          ? t('common.offline')
+                                          : t('runs.removed')}
                                 </span>
-                                <h2>{target ? name(target) : 'Maschine nicht gefunden'}</h2>
+                                <h2>{target ? name(target) : t('map.missing')}</h2>
                             </div>
                             <Link
                                 href="/docker"
                                 preserveScroll
                                 preserveState
                                 className="button plain square"
-                                aria-label="Details schließen"
+                                aria-label={t('map.close')}
                             >
                                 <Icon icon="cross" size={21} />
                             </Link>

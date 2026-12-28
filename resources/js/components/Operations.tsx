@@ -1,6 +1,8 @@
 import { useForm } from '@inertiajs/react';
 import { useEffect, useState, type ReactNode } from 'react';
-import { available, busy, current, jobResult, jobTitle, name, results, time } from '@/fleet';
+import { useTranslation } from 'react-i18next';
+import { available, busy, current, jobResult, jobTitle, name, time } from '@/fleet';
+import { translateMessage } from '@/messages';
 import type { AptPolicy, ImageChange, Outcome, Package, Removal, Target } from '@/types/fleet';
 import { Actions, Dialog, ErrorMessage } from './Controls';
 import { Icon, type SymbolName } from './Icon';
@@ -62,6 +64,7 @@ export function Approval({
     stale: boolean;
     major?: boolean;
 }) {
+    const { t } = useTranslation();
     const form = useForm(task);
     return (
         <Dialog title={title} close={close}>
@@ -76,11 +79,7 @@ export function Approval({
                 </p>
                 {children}
                 <ErrorMessage>
-                    {stale
-                        ? 'Die Freigabe ist nicht mehr aktuell. Schließe das Fenster und prüfe den neuen Stand.'
-                        : !target.online
-                          ? 'Agent nicht verbunden.'
-                          : form.errors.action}
+                    {stale ? t('tasks.stale') : !target.online ? t('messages.disconnected') : form.errors.action}
                 </ErrorMessage>
                 <Actions
                     cancel={close}
@@ -99,6 +98,7 @@ function address({ host, port }: Target) {
 
 // Only the matching, acknowledged job can advance an editor or clear a draft.
 export function usePending(target: Target, done: () => void) {
+    const { t } = useTranslation();
     const [id, setId] = useState('');
     const [error, setError] = useState('');
     const active = current(target);
@@ -111,43 +111,39 @@ export function usePending(target: Target, done: () => void) {
             else setError(result.detail);
         } else if (!target.online || active?.job.id !== id) {
             setId('');
-            setError('Auftrag nicht bestätigt. Prüfe den Verlauf, bevor du es erneut versuchst.');
+            setError(t('tasks.notConfirmed'));
         }
-    }, [active?.job.id, id, result, target.online, done]);
+    }, [active?.job.id, id, result, target.online, done, t]);
     return {
         waiting: !!id,
-        step: active?.step || 'Warte auf Agent …',
+        step: active?.step || t('tasks.waiting'),
         error,
         track: (job: unknown) => {
             setError('');
             if (typeof job === 'string') setId(job);
-            else setError('Keine Auftragsnummer erhalten. Prüfe den Verlauf.');
+            else setError(t('tasks.noId'));
         },
     };
 }
 
 export function TargetNotes({ target }: { target: Target }) {
+    const { t } = useTranslation();
     const { state, reboot_required } = target.report;
     return (
         <>
             {!target.online && (
                 <p className="notice warn">
-                    Offline · Letzter Kontakt: {time(target.seen)}.{' '}
-                    {busy(target)
-                        ? 'Auftrag nicht bestätigt. Der Agent meldet den Stand nach der Wiederverbindung.'
-                        : 'Angezeigt wird der letzte bekannte Stand.'}
+                    {t('tasks.lastSeen', { time: time(target.seen) })}{' '}
+                    {busy(target) ? t('tasks.reconnect') : t('tasks.cached')}
                 </p>
             )}
-            {target.notice && target.online && <p className="notice warn">{target.notice}</p>}
+            {target.notice && target.online && <p className="notice warn">{translateMessage(t, target.notice)}</p>}
             {!busy(target) && state.last && state.last.result !== 'success' && (
                 <p className="notice err">
-                    {state.last.result === 'error' ? 'Letzter Lauf fehlgeschlagen' : 'Ausgang unklar'}:{' '}
-                    {state.last.detail}
+                    {t(`tasks.${state.last.result}`, { detail: translateMessage(t, state.last.detail) })}
                 </p>
             )}
-            {reboot_required && (
-                <p className="notice warn">Neustart erforderlich. Starte den Gast bei Gelegenheit manuell neu.</p>
-            )}
+            {reboot_required && <p className="notice warn">{t('tasks.reboot')}</p>}
         </>
     );
 }
@@ -183,6 +179,7 @@ function LiveStep({ step }: { step: string }) {
 }
 
 export function Transmission({ target, showLast = false }: { target: Target; showLast?: boolean }) {
+    const { t } = useTranslation();
     const { running, pending_ack, last } = target.report.state;
     const active = current(target);
     const job = active?.job ?? (showLast ? last?.progress.job : null);
@@ -190,7 +187,7 @@ export function Transmission({ target, showLast = false }: { target: Target; sho
     const phase = running ? 1 : target.queued ? 0 : pending_ack ? 2 : 3;
     const moving = !!active && target.online;
     return (
-        <section aria-label="Auftragsstatus" className={`transmission ${moving ? 'moving' : ''}`}>
+        <section aria-label={t('tasks.status')} className={`transmission ${moving ? 'moving' : ''}`}>
             <div className="between">
                 <div className="toolbar">
                     <Icon icon="pulse" size={19} />
@@ -203,10 +200,10 @@ export function Transmission({ target, showLast = false }: { target: Target; sho
                 )}
             </div>
             <ol className="phases">
-                {['Gesendet', 'Auf dem Gast', 'Ergebnis', 'Bestätigt'].map((step, index) => (
+                {(['sent', 'guest', 'result', 'confirmed'] as const).map((step, index) => (
                     <li key={step} data-reached={index <= phase} aria-current={index === phase ? 'step' : undefined}>
                         <i aria-hidden="true" />
-                        {step}
+                        {t(`tasks.${step}`)}
                     </li>
                 ))}
             </ol>
@@ -215,12 +212,13 @@ export function Transmission({ target, showLast = false }: { target: Target; sho
                     <LiveStep key={job.id} step={active.step} />
                 ) : active ? (
                     <span role="status" className="warn">
-                        Verbindung unterbrochen · {active.step}
+                        {t('tasks.disconnected', { step: active.step })}
                     </span>
                 ) : (
                     last && (
                         <>
-                            <b className={last.result}>{results[last.result]}</b> · {last.detail}
+                            <b className={last.result}>{t(`common.${last.result}`)}</b> ·{' '}
+                            {translateMessage(t, last.detail)}
                         </>
                     )
                 )}
@@ -230,6 +228,7 @@ export function Transmission({ target, showLast = false }: { target: Target; sho
 }
 
 export function Packages({ list }: { list: Package[] }) {
+    const { t } = useTranslation();
     return (
         <div className="changes">
             {list.map((pkg) => (
@@ -239,11 +238,11 @@ export function Packages({ list }: { list: Package[] }) {
                     </b>
                     {pkg.security && (
                         <span className="warn inline-flex items-center gap-1">
-                            <Icon icon="shield" size={14} /> Sicherheit
+                            <Icon icon="shield" size={14} /> {t('tasks.security')}
                         </span>
                     )}
                     <div className="versions">
-                        <code>{pkg.from ?? 'Neu'}</code>
+                        <code>{pkg.from ?? t('tasks.new')}</code>
                         <Icon icon="arrow" size={14} />
                         <code>{pkg.to}</code>
                     </div>
@@ -274,6 +273,7 @@ export function short(digest: string) {
 }
 
 export function ImageChanges({ list }: { list: ImageChange[] }) {
+    const { t } = useTranslation();
     return (
         <div className="changes">
             {list.map((image) => (
@@ -281,7 +281,7 @@ export function ImageChanges({ list }: { list: ImageChange[] }) {
                     <b>
                         {image.project}/{image.service}
                     </b>
-                    <small>{image.source ?? 'Tag bleibt gleich'}</small>
+                    <small>{image.source ?? t('tasks.sameTag')}</small>
                     <div className="versions">
                         <code title={image.previous}>
                             {image.from} · {short(image.previous)}
@@ -298,11 +298,12 @@ export function ImageChanges({ list }: { list: ImageChange[] }) {
 }
 
 export function Changes({ outcome }: { outcome: Outcome }) {
+    const { t } = useTranslation();
     return (
         <>
-            <p>{outcome.detail}</p>
-            <Removals list={outcome.removals} title="Beim Update entfernt" />
-            <Removals list={outcome.orphans} title="Verwaiste Abhängigkeiten entfernt" />
+            <p>{translateMessage(t, outcome.detail)}</p>
+            <Removals list={outcome.removals} title={t('tasks.removed')} />
+            <Removals list={outcome.orphans} title={t('tasks.orphans')} />
             <Packages list={outcome.changes} />
             {outcome.images && <ImageChanges list={outcome.images} />}
         </>
@@ -310,35 +311,36 @@ export function Changes({ outcome }: { outcome: Outcome }) {
 }
 
 export function Agent({ target }: { target: Target }) {
+    const { t } = useTranslation();
     const form = useForm({ action: 'remove' });
     const [confirm, setConfirm] = useState(false);
     const blocked = target.online && busy(target);
     return (
         <>
             <dl className="facts">
-                <dt>Hostname</dt>
+                <dt>{t('agent.hostname')}</dt>
                 <dd>{target.report.hostname}</dd>
-                <dt>Adresse</dt>
+                <dt>{t('agent.address')}</dt>
                 <dd>{address(target)}</dd>
-                <dt>Agent</dt>
+                <dt>{t('common.agent')}</dt>
                 <dd>
                     v{target.report.version} · {target.report.arch}
                 </dd>
-                <dt>Verbindung</dt>
-                <dd>WSS · gegenseitige TLS-Authentifizierung</dd>
-                <dt>Fingerabdruck (SHA-256)</dt>
+                <dt>{t('agent.connection')}</dt>
+                <dd>{t('agent.tls')}</dd>
+                <dt>{t('agent.fingerprint')}</dt>
                 <dd>
                     <code>{target.pin}</code>
                 </dd>
-                <dt>Zuletzt gesehen</dt>
+                <dt>{t('agent.lastSeen')}</dt>
                 <dd>{time(target.seen)}</dd>
             </dl>
             <button className="danger justify-self-start" disabled={blocked} onClick={() => setConfirm(true)}>
                 <Icon icon="trash" />
-                System entfernen
+                {t('agent.remove')}
             </button>
             {confirm && (
-                <Dialog title="System entfernen?" close={() => setConfirm(false)}>
+                <Dialog title={t('agent.confirm')} close={() => setConfirm(false)}>
                     <form
                         onSubmit={(e) => {
                             e.preventDefault();
@@ -348,13 +350,10 @@ export function Agent({ target }: { target: Target }) {
                         <p>
                             <b>{name(target)}</b> · <code>{address(target)}</code>
                         </p>
-                        <p>
-                            Die Zentrale löscht die Verbindung und den Verlauf dieses Systems. Der Agent bleibt
-                            installiert. Bereits gestartete Aufträge laufen weiter.
-                        </p>
+                        <p>{t('agent.consequence')}</p>
                         <ErrorMessage>{form.errors.action}</ErrorMessage>
                         <Actions
-                            label="System entfernen"
+                            label={t('agent.remove')}
                             danger
                             cancel={() => setConfirm(false)}
                             disabled={blocked || form.processing}

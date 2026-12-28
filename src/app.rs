@@ -1,4 +1,4 @@
-use laravel::config::app::Environment;
+use laravel::config::{Section, app::Environment};
 use laravel::foundation::ApplicationBuilder;
 use laravel::{Application, inertia};
 
@@ -8,9 +8,23 @@ use crate::routes;
 
 laravel::db::migrations!(fn migrations = "database/migrations");
 
+#[derive(Clone, Section)]
+struct Interface {
+    #[env("LANG", default = "en")]
+    language: String,
+}
+
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
         .with_migrations(migrations())
+        .with_views(|views, config| {
+            let language = config.section::<Interface>().language.trim();
+            // Ignore inherited OS locales such as de_DE.UTF-8.
+            let tag = language.split('-').all(|part| {
+                !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            });
+            views.share("language", if tag { language } else { "en" });
+        })
         .with_services(|app| {
             app.singleton(async |_| Fleet::load().await);
         })

@@ -1,5 +1,6 @@
 import { Head, Link } from '@inertiajs/react';
 import { useMemo, useState, type ReactNode } from 'react';
+import { useTranslation } from 'react-i18next';
 import { stackPath } from '@/components/Compose';
 import { Dialog, Empty, Search, SkipLink } from '@/components/Controls';
 import { Enrollment } from '@/components/Enrollment';
@@ -7,7 +8,8 @@ import { Icon } from '@/components/Icon';
 import { containers, matchesStack, name, projects, sorted, time } from '@/fleet';
 import type { Fleet, Stack, Target } from '@/types/fleet';
 
-function inventory(targets: Target[]) {
+function inventory(targets: Target[], language: string) {
+    const collator = new Intl.Collator(language);
     const packages = new Map<string, Target[]>();
     for (const target of targets) {
         for (const pkg of target.report.inventory?.packages ?? []) {
@@ -18,8 +20,8 @@ function inventory(targets: Target[]) {
     }
     const stacks = targets.flatMap((target) => projects(target).map((stack) => ({ target, stack })));
     return {
-        packages: [...packages].sort(([a], [b]) => a.localeCompare(b, 'de')),
-        stacks: stacks.sort((a, b) => a.stack.name.localeCompare(b.stack.name, 'de')),
+        packages: [...packages].sort(([a], [b]) => collator.compare(a, b)),
+        stacks: stacks.sort((a, b) => collator.compare(a.stack.name, b.stack.name)),
     };
 }
 
@@ -29,6 +31,7 @@ function checked({ report }: Target, docker: boolean) {
 }
 
 function Systems({ targets, docker = false }: { targets: Target[]; docker?: boolean }) {
+    const { t } = useTranslation();
     return (
         <div className="inventory-systems">
             {targets.map((target) => {
@@ -45,12 +48,14 @@ function Systems({ targets, docker = false }: { targets: Target[]; docker?: bool
                         </span>
                         <span className="text-right">
                             <small className={target.online ? 'good' : ''}>
-                                {target.online ? 'Online' : 'Offline'}
+                                {target.online ? t('common.online') : t('common.offline')}
                             </small>
                             {date !== undefined ? (
-                                <small className="block">Stand: {time(date)}</small>
+                                <small className="block">{t('common.asOf', { time: time(date) })}</small>
                             ) : (
-                                <small className="block warn">{docker ? 'Keine Stackliste' : 'Keine Paketliste'}</small>
+                                <small className="block warn">
+                                    {docker ? t('inventory.noStackList') : t('inventory.noPackageList')}
+                                </small>
                             )}
                         </span>
                         <Icon icon="arrow" />
@@ -62,13 +67,16 @@ function Systems({ targets, docker = false }: { targets: Target[]; docker?: bool
 }
 
 function PackageRow({ pkg, systems }: { pkg: string; systems: Target[] }) {
+    const { t } = useTranslation();
     const [expanded, setExpanded] = useState(false);
     return (
         <>
             <button className="inventory-row" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
                 <strong>{pkg}</strong>
                 <small className="truncate">
-                    {systems.length > 3 ? `${systems.length} Systeme` : systems.map(name).join(' · ')}
+                    {systems.length > 3
+                        ? t('common.systems', { count: systems.length })
+                        : systems.map(name).join(' · ')}
                 </small>
                 <Icon icon="next" />
             </button>
@@ -78,6 +86,7 @@ function PackageRow({ pkg, systems }: { pkg: string; systems: Target[] }) {
 }
 
 function StackRow({ target, stack }: { target: Target; stack: Stack }) {
+    const { t } = useTranslation();
     const { running, count } = containers(stack);
     return (
         <Link className="inventory-row" href={stackPath(target, stack.name)}>
@@ -88,7 +97,7 @@ function StackRow({ target, stack }: { target: Target; stack: Stack }) {
             <span className="text-right">
                 {name(target)}
                 <small className={running < count && target.online ? 'block warn' : 'block'}>
-                    {target.online ? `${running}/${count} aktiv` : 'Offline'}
+                    {target.online ? t('overview.active', { active: running, total: count }) : t('common.offline')}
                 </small>
             </span>
             <Icon icon="arrow" />
@@ -109,10 +118,11 @@ function Catalog<T>({
     searching: boolean;
     children: (item: T) => ReactNode;
 }) {
+    const { t } = useTranslation();
     const [limit, setLimit] = useState(100);
     const [showSystems, setShowSystems] = useState(false);
     const available = targets.filter((t) => checked(t, docker) !== undefined).length;
-    const title = docker ? 'Docker-Stacks' : 'Pakete';
+    const title = docker ? t('inventory.docker') : t('common.packages');
     return (
         <section id={docker ? 'stacks' : 'pakete'} aria-label={title} scroll-region="">
             <div className="between inventory-heading">
@@ -122,33 +132,35 @@ function Catalog<T>({
                 </h2>
                 <button
                     className={`plain small ${available < targets.length ? 'warn' : ''}`}
-                    title="Datenstand pro System"
+                    title={t('inventory.details')}
                     aria-haspopup="dialog"
                     onClick={() => setShowSystems(true)}
                 >
-                    {available}/{targets.length} {targets.length === 1 ? 'System' : 'Systeme'}
-                    <span className="sr-only">mit {docker ? 'Stackliste' : 'Paketliste'} · Datenstand anzeigen</span>
+                    {t('inventory.available', { available, count: targets.length })}
+                    <span className="sr-only">{docker ? t('inventory.stackList') : t('inventory.packageList')}</span>
                     <Icon icon="next" size={15} />
                 </button>
             </div>
             {showSystems && (
-                <Dialog title={`${title} · Datenstand`} close={() => setShowSystems(false)}>
+                <Dialog title={t('inventory.status', { title })} close={() => setShowSystems(false)}>
                     <Systems targets={targets} docker={docker} />
                 </Dialog>
             )}
             {items.slice(0, limit).map(children)}
             {items.length > limit && (
                 <button className="plain more" onClick={() => setLimit(limit + 100)}>
-                    Mehr anzeigen · {limit} von {items.length}
+                    {t('inventory.more', { limit, total: items.length })}
                 </button>
             )}
             {!items.length && (
                 <p>
                     {!available
-                        ? 'Noch keine Bestandsdaten verfügbar.'
+                        ? t('inventory.noData')
                         : searching
-                          ? 'Keine Treffer.'
-                          : `Keine ${title} gemeldet.`}
+                          ? t('common.noMatches')
+                          : docker
+                            ? t('inventory.noStacks')
+                            : t('inventory.noPackages')}
                 </p>
             )}
         </section>
@@ -156,33 +168,34 @@ function Catalog<T>({
 }
 
 export default function Inventory({ fleet }: { fleet: Fleet }) {
+    const { t, i18n } = useTranslation();
     const [filter, setFilter] = useState('');
     const [search, setSearch] = useState('');
     const targets = useMemo(() => sorted(fleet.targets), [fleet.targets]);
     const system = targets.find((t) => t.id === filter);
     const selected = useMemo(() => (system ? [system] : targets), [system, targets]);
-    const data = useMemo(() => inventory(selected), [selected]);
+    const data = useMemo(() => inventory(selected, i18n.language), [selected, i18n.language]);
     const term = search.trim().toLowerCase();
     const packages = data.packages.filter(([pkg]) => pkg.toLowerCase().includes(term));
     const stacks = data.stacks.filter(({ stack }) => matchesStack(stack, term));
     return (
         <main id="content" className="inventory">
-            <Head title="Inventar" />
+            <Head title={t('nav.Inventory')} />
             <div className="page-title between">
-                <h1>Inventar</h1>
+                <h1>{t('nav.Inventory')}</h1>
                 <span role="status" className="sr-only">
-                    {packages.length} {packages.length === 1 ? 'Paket' : 'Pakete'} · {stacks.length}{' '}
-                    {stacks.length === 1 ? 'Stack' : 'Stacks'}
+                    {t('common.packageCount', { count: packages.length })} ·{' '}
+                    {t('common.stackCount', { count: stacks.length })}
                 </span>
                 {targets.length > 0 && (
                     <div className="toolbar inventory-filters">
-                        <Search label="Paket, Stack, Dienst, Image" value={search} onChange={setSearch} />
+                        <Search label={t('inventory.search')} value={search} onChange={setSearch} />
                         <select
-                            aria-label="Inventar nach System filtern"
+                            aria-label={t('inventory.filter')}
                             value={system?.id ?? ''}
                             onChange={(e) => setFilter(e.target.value)}
                         >
-                            <option value="">Alle Systeme</option>
+                            <option value="">{t('common.allSystems')}</option>
                             {targets.map((t) => (
                                 <option key={t.id} value={t.id}>
                                     {name(t)} · {t.host}
@@ -191,11 +204,11 @@ export default function Inventory({ fleet }: { fleet: Fleet }) {
                         </select>
                     </div>
                 )}
-                {targets.length > 0 && <SkipLink to="stacks">Zu den Docker-Stacks ↓</SkipLink>}
+                {targets.length > 0 && <SkipLink to="stacks">{t('inventory.skip')}</SkipLink>}
             </div>
             {!targets.length ? (
-                <Empty icon="database" title="Noch keine Systeme">
-                    <p>Verbinde ein System, um seine Pakete und Docker-Stacks zu sehen.</p>
+                <Empty icon="database" title={t('common.noSystems')}>
+                    <p>{t('inventory.hint')}</p>
                     <Enrollment central={fleet.central} />
                 </Empty>
             ) : (

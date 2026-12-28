@@ -1,18 +1,21 @@
 import { Link, useForm } from '@inertiajs/react';
 import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { available, busy, containers, name, projects, proposals, time } from '@/fleet';
+import { translateMessage } from '@/messages';
 import type { Proposal, Stack, Target } from '@/types/fleet';
 import { Actions, Dialog, Empty, ErrorMessage } from './Controls';
 import { Icon } from './Icon';
 import { Approval, ImageChanges, JobButton, short, usePending } from './Operations';
 
 function Deploy({ target, close }: { target: Target; close: () => void }) {
+    const { t } = useTranslation();
     // No remember key: credentials in .env must never be written to browser history.
     const form = useForm({ project: '', compose: '', env: '' });
     const job = usePending(target, close);
     const locked = form.processing || job.waiting;
     return (
-        <Dialog title="Neuer Stack" close={close}>
+        <Dialog title={t('compose.new')} close={close}>
             <form
                 autoComplete="off"
                 onSubmit={(event) => {
@@ -27,7 +30,7 @@ function Deploy({ target, close }: { target: Target; close: () => void }) {
                     Docker Compose · <b>{name(target)}</b> · <code>{target.host}</code>
                 </p>
                 <label>
-                    Stack-Name
+                    {t('compose.name')}
                     <input
                         spellCheck={false}
                         required
@@ -38,7 +41,7 @@ function Deploy({ target, close }: { target: Target; close: () => void }) {
                         readOnly={locked}
                         value={form.data.project}
                         onChange={(e) => form.setData('project', e.target.value)}
-                        title="Beginne mit einem Kleinbuchstaben oder einer Zahl. Auch Bindestrich und Unterstrich sind erlaubt."
+                        title={t('compose.nameHint')}
                     />
                 </label>
                 <label>
@@ -54,7 +57,7 @@ function Deploy({ target, close }: { target: Target; close: () => void }) {
                     />
                 </label>
                 <label>
-                    .env <span>(optional)</span>
+                    .env <span>{t('common.optional')}</span>
                     <textarea
                         rows={3}
                         spellCheck={false}
@@ -67,17 +70,13 @@ function Deploy({ target, close }: { target: Target; close: () => void }) {
                 <ErrorMessage>{form.errors.project || job.error}</ErrorMessage>
                 {job.waiting && <p role="status">{job.step}</p>}
                 <Actions
-                    label={locked ? 'Starte …' : 'Stack starten'}
+                    label={locked ? t('compose.starting') : t('compose.start')}
                     disabled={locked || !available(target)}
                     cancel={close}
                 />
             </form>
         </Dialog>
     );
-}
-
-function serviceCount(count: number) {
-    return `${count} ${count === 1 ? 'Dienst' : 'Dienste'}`;
 }
 
 export function stackPath(target: Target, project: string) {
@@ -93,6 +92,7 @@ function Project({
     stack: Stack;
     onReview: (proposal: Proposal) => void;
 }) {
+    const { t } = useTranslation();
     const regular = stack.updates.find((p) => !p.major);
     const { running, count } = containers(stack);
     const start = (service?: string) => (
@@ -102,7 +102,7 @@ function Project({
             task={{ action: 'start_stack', project: stack.name, service }}
             icon="play"
         >
-            {service ? 'Starten' : 'Stack starten'}
+            {service ? t('common.start') : t('compose.start')}
             <span className="sr-only">
                 {' '}
                 · {stack.name}
@@ -119,7 +119,8 @@ function Project({
                         {stack.name}
                     </h3>
                     <small>
-                        {serviceCount(stack.services.length)} · {running}/{count} Container aktiv
+                        {t('common.serviceCount', { count: stack.services.length })} ·{' '}
+                        {t('compose.running', { running, count })}
                     </small>
                 </div>
                 <div className="toolbar flex-wrap">
@@ -131,7 +132,7 @@ function Project({
                             onClick={() => onReview(regular)}
                         >
                             <Icon icon="download" />
-                            {serviceCount(regular.changes.length)} aktualisieren
+                            {t('compose.update', { count: regular.changes.length })}
                             <span className="sr-only"> · {stack.name}</span>
                         </button>
                     )}
@@ -146,8 +147,12 @@ function Project({
                             <div className="toolbar">
                                 <b>{service.name}</b>
                                 <span className={`mono ${stopped ? 'warn' : 'good'}`}>
-                                    {service.running}/{service.replicas}
-                                    <span className="sr-only"> Container aktiv</span>
+                                    <span aria-hidden="true">
+                                        {service.running}/{service.replicas}
+                                    </span>
+                                    <span className="sr-only">
+                                        {t('compose.running', { running: service.running, count: service.replicas })}
+                                    </span>
                                 </span>
                             </div>
                             {target.report.inventory && stopped && start(service.name)}
@@ -165,8 +170,8 @@ function Project({
                                 </>
                             )}
                         </div>
-                        {service.note && <p className="warn">{service.note}</p>}
-                        {service.skipped && !service.note && <small>Ohne Versionsprüfung</small>}
+                        {service.note && <p className="warn">{translateMessage(t, service.note)}</p>}
+                        {service.skipped && !service.note && <small>{t('compose.notChecked')}</small>}
                     </div>
                 );
             })}
@@ -179,7 +184,7 @@ function Project({
                             {proposal.changes.map((c) => c.service).join(', ')}
                         </span>
                         <button className="small" disabled={!available(target)} onClick={() => onReview(proposal)}>
-                            Major {proposal.changes[0].to.split(':').at(-1)} prüfen
+                            {t('compose.checkMajor', { version: proposal.changes[0].to.split(':').at(-1) })}
                             <span className="sr-only"> · {stack.name}</span>
                         </button>
                     </div>
@@ -202,6 +207,7 @@ export function Compose({
     canvas?: boolean;
     project?: string | null;
 }) {
+    const { t } = useTranslation();
     const [deploy, setDeploy] = useState(false);
     const [review, setReview] = useState<{ proposal: Proposal; checked: number }>();
     const plan = target.report.state.compose;
@@ -212,12 +218,7 @@ export function Compose({
     const notes = services.filter((s) => s.note).length;
     const major = review?.proposal.major;
     if (!target.report.compose_supported) {
-        return (
-            <p className="notice">
-                Dieser Agent unterstützt Docker noch nicht. Installiere ihn über „System hinzufügen“ erneut. Die
-                Kopplung bleibt erhalten.
-            </p>
-        );
+        return <p className="notice">{t('compose.unsupported')}</p>;
     }
     return (
         <>
@@ -225,17 +226,17 @@ export function Compose({
                 {!canvas && (
                     <Link className="toolbar text-link" href={`/docker/${target.id}`}>
                         <Icon icon="layers" />
-                        Zur Docker-Karte
+                        {t('compose.map')}
                     </Link>
                 )}
                 <div className="toolbar flex-wrap">
                     <JobButton task={{ action: 'compose_scan' }} target={target} icon="scan">
-                        Docker prüfen
+                        {t('compose.check')}
                     </JobButton>
                     {target.report.inventory && (
                         <button disabled={!available(target)} onClick={() => setDeploy(true)}>
                             <Icon icon="plus" />
-                            Neuer Stack
+                            {t('compose.new')}
                         </button>
                     )}
                 </div>
@@ -244,25 +245,26 @@ export function Compose({
                 <>
                     <div>
                         <strong>
-                            {stacks.length} {stacks.length === 1 ? 'Stack' : 'Stacks'} · {serviceCount(services.length)}
+                            {t('common.stackCount', { count: stacks.length })} ·{' '}
+                            {t('common.serviceCount', { count: services.length })}
                         </strong>
-                        <small className="block">Stand: {time(plan.checked)}</small>
+                        <small className="block">{t('common.asOf', { time: time(plan.checked) })}</small>
                         {services.length > 0 && (
                             <div className="summary">
-                                <span>{services.reduce((sum, s) => sum + s.running, 0)} Container aktiv</span>
-                                {skipped < services.length && <span>{proposals(stacks)} mit Updates</span>}
-                                {skipped > 0 && <span>{skipped} ohne Versionsprüfung</span>}
-                                {notes > 0 && (
-                                    <span className="warn">
-                                        {notes} {notes === 1 ? 'Hinweis' : 'Hinweise'}
-                                    </span>
+                                <span>
+                                    {t('compose.active', { count: services.reduce((sum, s) => sum + s.running, 0) })}
+                                </span>
+                                {skipped < services.length && (
+                                    <span>{t('compose.available', { count: proposals(stacks) })}</span>
                                 )}
+                                {skipped > 0 && <span>{t('compose.skipped', { count: skipped })}</span>}
+                                {notes > 0 && <span className="warn">{t('compose.notes', { count: notes })}</span>}
                             </div>
                         )}
                     </div>
                     {project && (
                         <Link className="text-link" href={`/docker/${target.id}`} preserveState preserveScroll>
-                            Alle Stacks auf {name(target)}
+                            {t('compose.all', { name: name(target) })}
                         </Link>
                     )}
                     {selected.map((stack) => (
@@ -274,42 +276,35 @@ export function Compose({
                         />
                     ))}
                     {!selected.length && (
-                        <Empty icon="layers" title={project ? 'Stack nicht mehr vorhanden' : 'Keine Stacks gefunden'}>
-                            <p>
-                                Der Agent erkennt laufende und gestoppte Compose-Container. Einzelne Container und
-                                Projekte ohne Container erscheinen hier nicht.
-                            </p>
+                        <Empty icon="layers" title={project ? t('compose.missing') : t('compose.empty')}>
+                            <p>{t('compose.detect')}</p>
                         </Empty>
                     )}
                 </>
             ) : (
                 !busy(target) && (
-                    <Empty icon="layers" title="Noch keine Docker-Prüfung">
-                        <p>
-                            Wähle „Docker prüfen“. Der Agent erkennt Compose-Stacks auf dem Gast und sucht in den
-                            Registries nach neuen Images.
-                        </p>
+                    <Empty icon="layers" title={t('compose.unchecked')}>
+                        <p>{t('compose.hint')}</p>
                     </Empty>
                 )
             )}
             {deploy && <Deploy target={target} close={() => setDeploy(false)} />}
             {review && (
                 <Approval
-                    title={major ? 'Major-Update freigeben' : 'Docker-Update freigeben'}
+                    title={major ? t('compose.approveMajor') : t('compose.approve')}
                     target={target}
                     task={{ action: major ? 'compose_major' : 'compose_update', plan: review.proposal.id }}
-                    label={major ? 'Major-Update starten' : 'Update starten'}
+                    label={major ? t('compose.startMajor') : t('apt.start')}
                     major={major}
                     close={() => setReview(undefined)}
                     stale={!stacks.some((s) => s.updates.some((p) => p.id === review.proposal.id && p.major === major))}
                 >
                     <p>
-                        {serviceCount(review.proposal.changes.length)} · Geprüft: {time(review.checked)}
+                        {t('common.serviceCount', { count: review.proposal.changes.length })} ·{' '}
+                        {t('common.checked', { time: time(review.checked) })}
                     </p>
-                    {review.proposal.changes.some((c) => c.source) && (
-                        <p>Der Agent passt die angegebenen Dateien auf dem Gast an.</p>
-                    )}
-                    <div className="review" tabIndex={0} role="region" aria-label="Geplante Änderungen">
+                    {review.proposal.changes.some((c) => c.source) && <p>{t('compose.files')}</p>}
+                    <div className="review" tabIndex={0} role="region" aria-label={t('compose.planned')}>
                         <ImageChanges list={review.proposal.changes} />
                     </div>
                 </Approval>

@@ -1,4 +1,6 @@
 import { createContext, useContext, useId, useLayoutEffect, useRef, type ReactNode } from 'react';
+import { useTranslation } from 'react-i18next';
+import { translateMessage } from '@/messages';
 import { Icon, type SymbolName } from './Icon';
 
 export const productName = 'Kernfyr';
@@ -69,9 +71,10 @@ export function Search({
 }
 
 export function ErrorMessage({ children }: { children?: ReactNode }) {
+    const { t } = useTranslation();
     return children ? (
         <p role="alert" className="notice err">
-            {children}
+            {typeof children === 'string' ? translateMessage(t, children) : children}
         </p>
     ) : null;
 }
@@ -91,19 +94,21 @@ export function revealSelection(view: HTMLElement) {
 }
 
 export function ConnectionWarning() {
+    const { t } = useTranslation();
     const issue = useContext(ConnectionIssue);
     return issue ? (
         <div className="connection" role="alert">
             <Icon icon="warning" />
             <span>{issue}</span>
             <button type="button" onClick={() => location.reload()}>
-                Neu laden
+                {t('common.reload')}
             </button>
         </div>
     ) : null;
 }
 
 export function Dialog({ title, children, close }: { title: string; children: ReactNode; close: () => void }) {
+    const { t } = useTranslation();
     const label = useId();
     const ref = useRef<HTMLDialogElement>(null);
     // Close before React detaches the dialog so the browser restores focus.
@@ -117,7 +122,7 @@ export function Dialog({ title, children, close }: { title: string; children: Re
         <dialog ref={ref} aria-labelledby={label} onCancel={close}>
             <div className="dialog-head">
                 <h2 id={label}>{title}</h2>
-                <button className="plain square" type="button" aria-label="Schließen" onClick={close}>
+                <button className="plain square" type="button" aria-label={t('common.close')} onClick={close}>
                     <Icon icon="cross" size={22} />
                 </button>
             </div>
@@ -142,10 +147,11 @@ export function Actions({
     danger?: boolean;
     back?: boolean;
 }) {
+    const { t } = useTranslation();
     return (
         <div className="actions">
             <button type="button" onClick={cancel}>
-                {back ? 'Zurück' : 'Abbrechen'}
+                {back ? t('common.back') : t('common.cancel')}
             </button>
             <button className={danger ? 'danger' : 'primary'} type="submit" disabled={disabled}>
                 {label}

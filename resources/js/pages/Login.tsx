@@ -1,11 +1,14 @@
 import { Form, Head } from '@inertiajs/react';
 import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Brand, ErrorMessage } from '@/components/Controls';
 import { Icon } from '@/components/Icon';
 import { Signal } from '@/components/Signal';
 
 function Password({ name, label, setup }: { name: string; label: string; setup: boolean }) {
+    const { t } = useTranslation();
     const [reveal, setReveal] = useState(false);
+    const toggle = name === 'password' ? (reveal ? 'hide' : 'show') : reveal ? 'hideRepeat' : 'showRepeat';
     return (
         <div>
             <label htmlFor={name}>{label}</label>
@@ -23,7 +26,7 @@ function Password({ name, label, setup }: { name: string; label: string; setup: 
                     type="button"
                     className="plain square"
                     aria-controls={name}
-                    aria-label={`${label} ${reveal ? 'verbergen' : 'anzeigen'}`}
+                    aria-label={t(`login.${toggle}`)}
                     onClick={() => setReveal(!reveal)}
                 >
                     <Icon icon={reveal ? 'hide' : 'eye'} size={19} />
@@ -34,7 +37,8 @@ function Password({ name, label, setup }: { name: string; label: string; setup: 
 }
 
 export default function Login({ setup }: { setup: boolean }) {
-    const title = setup ? 'Zentrale einrichten' : 'Anmelden';
+    const { t } = useTranslation();
+    const title = setup ? t('login.setup') : t('login.signIn');
     return (
         <main className="access">
             <Head title={title} />
@@ -44,21 +48,16 @@ export default function Login({ setup }: { setup: boolean }) {
                     {({ errors, processing }) => (
                         <>
                             <div>
-                                <span className="eyebrow">{setup ? 'Erste Anmeldung' : 'Administration'}</span>
+                                <span className="eyebrow">{setup ? t('login.first') : t('login.admin')}</span>
                                 <h1>{title}</h1>
-                                {setup && (
-                                    <p id="policy">
-                                        Lege das Admin-Passwort fest. Verwende mindestens 12 Zeichen und höchstens 72
-                                        Byte.
-                                    </p>
-                                )}
+                                {setup && <p id="policy">{t('login.policy')}</p>}
                             </div>
                             <input type="hidden" name="username" value="admin" autoComplete="username" />
-                            <Password name="password" label="Passwort" setup={setup} />
-                            {setup && <Password name="password_confirmation" label="Passwort wiederholen" setup />}
+                            <Password name="password" label={t('login.password')} setup={setup} />
+                            {setup && <Password name="password_confirmation" label={t('login.repeat')} setup />}
                             <ErrorMessage>{errors.password}</ErrorMessage>
                             <button className="primary" type="submit" disabled={processing}>
-                                {setup ? 'Konto einrichten' : title} <Icon icon="arrow" size={20} />
+                                {setup ? t('login.create') : title} <Icon icon="arrow" size={20} />
                             </button>
                         </>
                     )}

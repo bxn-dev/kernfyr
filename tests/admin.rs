@@ -1,6 +1,14 @@
 use laravel::testing::prelude::*;
 
 fn application() -> Application {
+    application_with_language("de_DE.UTF-8")
+}
+
+fn german_application() -> Application {
+    application_with_language("de")
+}
+
+fn application_with_language(language: &str) -> Application {
     let root = tempfile::tempdir().unwrap();
     std::os::unix::fs::symlink(
         concat!(env!("CARGO_MANIFEST_DIR"), "/resources"),
@@ -25,6 +33,7 @@ fn application() -> Application {
             app.instance(root);
         })
         .with_envs([
+            ("LANG", language),
             ("DB_CONNECTION", "sqlite"),
             ("DATABASE_URL", "sqlite::memory:"),
             ("SESSION_DRIVER", "database"),
@@ -50,6 +59,7 @@ async fn web_login_checks_confirmation_and_revokes_page_access_on_logout(app: Ap
     let login = app.get("/anmelden").await;
     login
         .assert_ok()
+        .assert_see(r#"<html lang="en">"#)
         .assert_header("x-frame-options", "DENY")
         .assert_inertia()
         .component("Login")
@@ -106,7 +116,7 @@ async fn web_login_checks_confirmation_and_revokes_page_access_on_logout(app: Ap
         .assert_redirect_to("/");
 }
 
-#[laravel::test(app = application)]
+#[laravel::test(app = german_application)]
 async fn pages_expose_the_right_snapshot_and_only_reload_changes(app: Application) {
     let admin = app
         .post("/api/setup")
@@ -123,6 +133,7 @@ async fn pages_expose_the_right_snapshot_and_only_reload_changes(app: Applicatio
         ("/verlauf", "History"),
     ] {
         let response = app.get(url).with_cookies_from(&admin).await;
+        response.assert_see(r#"<html lang="de">"#);
         let page = response.assert_ok().assert_inertia();
         page.component(name)
             .has("fleet.central.version")

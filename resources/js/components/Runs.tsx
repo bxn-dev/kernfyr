@@ -1,16 +1,18 @@
 import { Link } from '@inertiajs/react';
-import { jobTitle, name, results, time } from '@/fleet';
+import { useTranslation } from 'react-i18next';
+import { jobTitle, name, time } from '@/fleet';
 import type { Activity, Run, Target } from '@/types/fleet';
 import { Empty } from './Controls';
 import { Icon } from './Icon';
 import { Changes } from './Operations';
 
 export function ActivityChart({ activity }: { activity: Activity[] }) {
+    const { t, i18n } = useTranslation();
     const now = new Date();
     const days = new Map<string, { label: string; ok: number; issues: number }>();
     for (let i = 13; i >= 0; i--) {
         const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
-        days.set(day.toDateString(), { label: day.toLocaleDateString('de-DE'), ok: 0, issues: 0 });
+        days.set(day.toDateString(), { label: day.toLocaleDateString(i18n.language), ok: 0, issues: 0 });
     }
     let ok = 0;
     let issues = 0;
@@ -30,23 +32,14 @@ export function ActivityChart({ activity }: { activity: Activity[] }) {
     return (
         <section className="activity">
             <Link href="/verlauf" className="between">
-                <span className="eyebrow">Alle Systeme · 14 Tage</span>
+                <span className="eyebrow">{t('runs.period')}</span>
                 <Icon icon="arrow" size={16} />
             </Link>
-            <strong>
-                {ok + issues} {ok + issues === 1 ? 'Lauf' : 'Läufe'}
-            </strong>
-            <svg
-                role="img"
-                aria-label="Läufe pro Tag, letzter Balken heute"
-                viewBox="0 0 165 44"
-                preserveAspectRatio="none"
-            >
+            <strong>{t('runs.count', { count: ok + issues })}</strong>
+            <svg role="img" aria-label={t('runs.chart')} viewBox="0 0 165 44" preserveAspectRatio="none">
                 {series.map((day, i) => (
                     <g key={day.label} transform={`translate(${i * 12} 0)`}>
-                        <title>
-                            {day.label}: {day.ok} erfolgreich, {day.issues} mit Problemen
-                        </title>
+                        <title>{t('runs.day', day)}</title>
                         <rect width="9" height="44" fill="#192024" />
                         <rect
                             width="9"
@@ -63,18 +56,17 @@ export function ActivityChart({ activity }: { activity: Activity[] }) {
                     </g>
                 ))}
             </svg>
-            <small>
-                {ok} erfolgreich · {issues} mit Problemen
-            </small>
+            <small>{t('runs.summary', { ok, issues })}</small>
         </section>
     );
 }
 
 export function Runs({ runs, targets }: { runs: Run[]; targets?: Target[] }) {
+    const { t } = useTranslation();
     if (!runs.length)
         return (
-            <Empty icon="clock" title="Noch keine Läufe">
-                <p>Hier erscheinen abgeschlossene Prüfungen und Updates.</p>
+            <Empty icon="clock" title={t('runs.empty')}>
+                <p>{t('runs.hint')}</p>
             </Empty>
         );
     const names = new Map(targets?.map((t) => [t.id, name(t)]));
@@ -89,10 +81,10 @@ export function Runs({ runs, targets }: { runs: Run[]; targets?: Target[] }) {
                         <summary>
                             <span className={`toolbar ${result}`}>
                                 <Icon icon={result === 'success' ? 'confirm' : 'warning'} size={15} />
-                                {results[result]}
+                                {t(`common.${result}`)}
                             </span>
                             <strong>
-                                {targets && `${names.get(target) ?? 'Entfernt'} · `}
+                                {targets && `${names.get(target) ?? t('runs.removed')} · `}
                                 {jobTitle(progress.job)}
                                 {stack && ` · ${stack}`}
                             </strong>
@@ -104,7 +96,7 @@ export function Runs({ runs, targets }: { runs: Run[]; targets?: Target[] }) {
                             <Changes outcome={outcome} />
                             {targets && names.has(target) && (
                                 <Link className="text-link" href={`/systeme/${target}/laeufe`}>
-                                    Zum System
+                                    {t('runs.system')}
                                 </Link>
                             )}
                         </div>

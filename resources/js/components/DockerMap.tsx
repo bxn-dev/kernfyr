@@ -1,5 +1,6 @@
 import { Link } from '@inertiajs/react';
 import { useLayoutEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { busy, containers, current, matches, matchesStack, name, proposals, sorted } from '@/fleet';
 import type { Stack, Target } from '@/types/fleet';
 import { stackPath } from './Compose';
@@ -109,14 +110,15 @@ function Column({
     selected: boolean;
     project: string | null;
 }) {
+    const { t } = useTranslation();
     const { x, y, target, stacks, total } = machine;
     const active = target.online && busy(target);
-    const state = target.online ? (active ? 'Läuft' : 'Online') : 'Offline';
+    const state = target.online ? (active ? t('map.running') : t('common.online')) : t('common.offline');
     const hint = !target.report.compose_supported
-        ? 'Agent aktualisieren'
+        ? t('map.updateAgent')
         : target.report.state.compose
-          ? 'Keine Stacks'
-          : 'Noch nicht geprüft';
+          ? t('map.noStacks')
+          : t('map.unchecked');
     return (
         <div className="branch" style={{ left: x - 112, top: y }}>
             <Link
@@ -131,9 +133,7 @@ function Column({
                         <i className="dot" />
                         {state}
                     </span>
-                    <span>
-                        {total} {total === 1 ? 'Stack' : 'Stacks'}
-                    </span>
+                    <span>{t('common.stackCount', { count: total })}</span>
                 </span>
                 <span className="toolbar">
                     <Icon icon="database" />
@@ -175,19 +175,17 @@ function Column({
                             <span className="node-bottom">
                                 {target.report.state.compose ? (
                                     <span className={running < count ? 'warn' : ''}>
-                                        {running}/{count} aktiv
+                                        {t('overview.active', { active: running, total: count })}
                                     </span>
                                 ) : (
-                                    <span>Letzter Stand</span>
+                                    <span>{t('map.cached')}</span>
                                 )}
                                 {sending ? (
-                                    <span className="text-accent">Läuft</span>
+                                    <span className="text-accent">{t('map.running')}</span>
                                 ) : (
                                     target.report.state.compose &&
                                     updates > 0 && (
-                                        <span className="warn">
-                                            {updates} {updates === 1 ? 'Update' : 'Updates'}
-                                        </span>
+                                        <span className="warn">{t('common.updates', { count: updates })}</span>
                                     )
                                 )}
                             </span>
@@ -210,6 +208,7 @@ export function DockerMap({
     system: string | null;
     project: string | null;
 }) {
+    const { t } = useTranslation();
     const viewport = useRef<HTMLDivElement>(null);
     const drag = useRef<Drag>(null);
     const [bounds, setBounds] = useState({ width: 0, height: 0 });
@@ -233,12 +232,12 @@ export function DockerMap({
     }, [system, project, width, height, scale, bounds.width, bounds.height]);
 
     return (
-        <section className="map" aria-label="Docker-Karte">
+        <section className="map" aria-label={t('map.title')}>
             <div className="map-caption between">
-                <div className="map-controls" role="group" aria-label="Kartenzoom">
+                <div className="map-controls" role="group" aria-label={t('map.zoom')}>
                     <button
                         className="plain square"
-                        aria-label="Verkleinern"
+                        aria-label={t('map.zoomOut')}
                         disabled={scale <= 0.25}
                         onClick={() => setZoom(Math.max(0.25, scale - 0.15))}
                     >
@@ -246,15 +245,15 @@ export function DockerMap({
                     </button>
                     <button
                         className="plain mono"
-                        aria-label="Originalgröße"
-                        title="Originalgröße"
+                        aria-label={t('map.actual')}
+                        title={t('map.actual')}
                         onClick={() => setZoom(1)}
                     >
                         {Math.round(scale * 100)} %
                     </button>
                     <button
                         className="plain square"
-                        aria-label="Vergrößern"
+                        aria-label={t('map.zoomIn')}
                         disabled={scale >= 1.75}
                         onClick={() => setZoom(Math.min(1.75, scale + 0.15))}
                     >
@@ -262,18 +261,18 @@ export function DockerMap({
                     </button>
                     <button
                         className="plain square"
-                        aria-label="Alle einpassen"
-                        title="Alle einpassen"
+                        aria-label={t('map.fit')}
+                        title={t('map.fit')}
                         onClick={() => setZoom('fit')}
                     >
                         <Icon icon="fit" />
                     </button>
                 </div>
-                <span>Wähle eine Maschine oder einen Stack für Details.</span>
+                <span>{t('map.hint')}</span>
                 <span className="toolbar">
                     <i className="dot good" />
-                    Online <i className="dot text-accent" />
-                    Auftrag oder Auswahl
+                    {t('common.online')} <i className="dot text-accent" />
+                    {t('map.legend')}
                 </span>
             </div>
             <div
@@ -281,7 +280,7 @@ export function DockerMap({
                 ref={viewport}
                 scroll-region=""
                 role="region"
-                aria-label="Maschinen und Stacks"
+                aria-label={t('map.nodes')}
                 tabIndex={0}
                 onPointerDown={(e) => {
                     if (e.pointerType === 'touch' || e.button !== 0 || (e.target as Element).closest('a')) return;
@@ -314,7 +313,7 @@ export function DockerMap({
                         </svg>
                         <div className="hub">
                             <img src="/kernfyr.svg" width="23" height="23" alt="" />
-                            Zentrale
+                            {t('overview.controller')}
                         </div>
                         {nodes.map((machine) => (
                             <Column

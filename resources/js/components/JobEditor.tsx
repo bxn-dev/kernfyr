@@ -1,14 +1,14 @@
 import { useForm } from '@inertiajs/react';
 import { useMemo, useState } from 'react';
-import { configHeaders, name, projects, sorted } from '@/fleet';
+import { useTranslation } from 'react-i18next';
+import { configHeaders, name, projects, sorted, weekdays } from '@/fleet';
 import type { Fleet, Group, Scope, Spec, Target } from '@/types/fleet';
 import { Actions, Dialog, ErrorMessage, Search } from './Controls';
 import { Icon } from './Icon';
 
-export const days = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
 export const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-export function groups(fleet: Fleet) {
-    return Object.entries(fleet.automation.groups).sort(([, a], [, b]) => a.name.localeCompare(b.name, 'de'));
+export function groups(fleet: Fleet, language: string) {
+    return Object.entries(fleet.automation.groups).sort(([, a], [, b]) => a.name.localeCompare(b.name, language));
 }
 
 function toggle<T>(values: T[], key: T) {
@@ -42,10 +42,10 @@ function Footer({
     edit: ReturnType<typeof useEdit>;
     close: () => void;
 }) {
+    const { t } = useTranslation();
     const [confirm, setConfirm] = useState(false);
     const form = useForm({ id, action: `delete_${type}` });
-    const conflict =
-        edit.stale && 'Die Konfiguration hat sich geändert. Öffne den Editor erneut, um den neuen Stand zu prüfen.';
+    const conflict = edit.stale && t('editor.stale');
     return (
         <>
             <ErrorMessage>{conflict || error}</ErrorMessage>
@@ -58,20 +58,23 @@ function Footer({
                         onClick={() => setConfirm(true)}
                     >
                         <Icon icon="trash" />
-                        Löschen
+                        {t('editor.delete')}
                     </button>
                 )}
                 <div className="ml-auto">
-                    <Actions cancel={close} label="Speichern" disabled={busy || edit.stale} />
+                    <Actions cancel={close} label={t('common.save')} disabled={busy || edit.stale} />
                 </div>
             </div>
             {confirm && (
-                <Dialog title={type === 'rule' ? 'Job löschen?' : 'Gruppe löschen?'} close={() => setConfirm(false)}>
+                <Dialog
+                    title={type === 'rule' ? t('editor.deleteJob') : t('editor.deleteGroup')}
+                    close={() => setConfirm(false)}
+                >
                     <p>{title}</p>
                     <ErrorMessage>{conflict || form.errors.action}</ErrorMessage>
                     <div className="actions">
                         <button type="button" onClick={() => setConfirm(false)}>
-                            Abbrechen
+                            {t('common.cancel')}
                         </button>
                         <button
                             type="button"
@@ -79,7 +82,7 @@ function Footer({
                             disabled={form.processing || edit.stale}
                             onClick={() => form.post('/automatisierung', edit.options)}
                         >
-                            Löschen
+                            {t('editor.delete')}
                         </button>
                     </div>
                 </Dialog>
@@ -89,6 +92,7 @@ function Footer({
 }
 
 export function GroupEditor({ fleet, id, close }: Props) {
+    const { t } = useTranslation();
     const edit = useEdit(fleet, close);
     const group = id ? fleet.automation.groups[id] : undefined;
     const form = useForm<{ action: string; id?: string; group: Group }>({
@@ -98,7 +102,7 @@ export function GroupEditor({ fleet, id, close }: Props) {
     });
     const { targets } = form.data.group;
     return (
-        <Dialog title={id ? 'Gruppe bearbeiten' : 'Gruppe erstellen'} close={close}>
+        <Dialog title={id ? t('jobs.editGroup') : t('jobs.createGroup')} close={close}>
             <form
                 onSubmit={(event) => {
                     event.preventDefault();
@@ -107,17 +111,19 @@ export function GroupEditor({ fleet, id, close }: Props) {
                 }}
             >
                 <label>
-                    Gruppenname
+                    {t('editor.groupName')}
                     <input
                         maxLength={64}
                         required
                         value={form.data.group.name}
-                        placeholder="z. B. Webserver"
+                        placeholder={t('editor.groupExample')}
                         onChange={(e) => form.setData('group.name', e.target.value)}
                     />
                 </label>
                 <fieldset>
-                    <legend>Zielsysteme · {targets.length}</legend>
+                    <legend>
+                        {t('editor.targets')} · {targets.length}
+                    </legend>
                     <div className="choices">
                         {sorted(fleet.targets).map((t) => (
                             <label key={t.id}>
@@ -130,7 +136,7 @@ export function GroupEditor({ fleet, id, close }: Props) {
                                 <code>{t.host}</code>
                             </label>
                         ))}
-                        {!fleet.targets.length && <p>Noch keine Systeme verbunden.</p>}
+                        {!fleet.targets.length && <p>{t('editor.noSystems')}</p>}
                     </div>
                 </fieldset>
                 <Footer
@@ -184,6 +190,7 @@ function Picker({
     names: string[];
     select: (next: string[]) => void;
 }) {
+    const { t } = useTranslation();
     const [search, setSearch] = useState('');
     const [limit, setLimit] = useState(100);
     const items = useMemo(() => inventory(targets, docker), [targets, docker]);
@@ -194,7 +201,7 @@ function Picker({
     return (
         <div className="picker">
             <Search
-                label={docker ? 'Stack oder Stack/Dienst suchen' : 'Installiertes Paket suchen'}
+                label={docker ? t('editor.searchStack') : t('editor.searchPackage')}
                 value={search}
                 onChange={(value) => {
                     setSearch(value);
@@ -210,18 +217,20 @@ function Picker({
                             onChange={() => select(toggle(names, value))}
                         />
                         <code>{value}</code>
-                        {docker && !value.includes('/') && <small>Ganzer Stack</small>}
+                        {docker && !value.includes('/') && <small>{t('editor.entireStack')}</small>}
                     </label>
                 ))}
                 {results.length > limit && (
                     <button type="button" className="plain" onClick={() => setLimit(limit + 100)}>
-                        Mehr anzeigen
+                        {t('editor.more')}
                     </button>
                 )}
-                {!results.length && <p>{options.size ? 'Keine Treffer.' : 'Noch kein Bestand in dieser Gruppe.'}</p>}
+                {!results.length && <p>{options.size ? t('common.noMatches') : t('editor.noData')}</p>}
             </div>
             <small>
-                {names.length ? `Auswahl: ${names.join(', ')}` : `${options.size} Einträge · nichts ausgewählt`}
+                {names.length
+                    ? t('editor.selection', { names: names.join(', ') })
+                    : t('editor.none', { count: options.size })}
             </small>
         </div>
     );
@@ -238,20 +247,19 @@ function ScopeField({
     value: Selection;
     change: (next: Selection) => void;
 }) {
+    const { t } = useTranslation();
     return (
         <div>
             <label>
-                {docker ? 'Docker' : 'APT-Pakete'}
+                {docker ? t('nav.Docker') : t('editor.packages')}
                 <select
                     value={value.kind}
                     onChange={(e) => change({ ...value, kind: e.target.value as Selection['kind'] })}
                 >
-                    <option value="off">Nicht einbeziehen</option>
-                    <option value="all">
-                        {docker ? 'Alle laufenden Dienste' : 'Alle Pakete · vollständiges Systemupdate'}
-                    </option>
-                    <option value="only">Nur Auswahl</option>
-                    <option value="except">Alle außer Auswahl</option>
+                    <option value="off">{t('editor.exclude')}</option>
+                    <option value="all">{docker ? t('editor.allServices') : t('editor.allPackages')}</option>
+                    <option value="only">{t('editor.only')}</option>
+                    <option value="except">{t('editor.except')}</option>
                 </select>
             </label>
             {(value.kind === 'only' || value.kind === 'except') && (
@@ -267,6 +275,7 @@ function ScopeField({
 }
 
 export function JobEditor({ fleet, id, close }: Props) {
+    const { t, i18n } = useTranslation();
     const edit = useEdit(fleet, close);
     const spec = id ? fleet.automation.rules[id]?.spec : undefined;
     const schedule = spec?.schedule;
@@ -293,13 +302,12 @@ export function JobEditor({ fleet, id, close }: Props) {
     function submit() {
         const packages = scope(data.packages);
         const docker = scope(data.docker);
-        if (!packages && !docker) return form.setError('action', 'Wähle APT-Pakete oder Docker-Dienste aus.');
+        if (!packages && !docker) return form.setError('action', t('editor.chooseScope'));
         if (packages && packages.kind !== 'all' && !packages.names.length)
-            return form.setError('action', 'Wähle mindestens ein Paket.');
+            return form.setError('action', t('editor.choosePackage'));
         if (docker && docker.kind !== 'all' && !docker.names.length)
-            return form.setError('action', 'Wähle mindestens einen Stack oder Dienst.');
-        if (data.rhythm === 'weekly' && !data.days.length)
-            return form.setError('action', 'Wähle mindestens einen Wochentag.');
+            return form.setError('action', t('editor.chooseStack'));
+        if (data.rhythm === 'weekly' && !data.days.length) return form.setError('action', t('editor.chooseDay'));
         const next: Spec = {
             name: data.name.trim(),
             group: data.group || null,
@@ -321,7 +329,7 @@ export function JobEditor({ fleet, id, close }: Props) {
         if (!edit.stale) form.post('/automatisierung', edit.options);
     }
     return (
-        <Dialog title={id ? 'Job bearbeiten' : 'Job erstellen'} close={close}>
+        <Dialog title={id ? t('jobs.edit') : t('jobs.create')} close={close}>
             <form
                 onSubmit={(event) => {
                     event.preventDefault();
@@ -329,37 +337,37 @@ export function JobEditor({ fleet, id, close }: Props) {
                 }}
             >
                 <label>
-                    Jobname
+                    {t('editor.name')}
                     <input
                         required
                         maxLength={64}
                         value={data.name}
                         onChange={(e) => setData('name', e.target.value)}
-                        placeholder="z. B. Systemupdate am Sonntag"
+                        placeholder={t('editor.example')}
                     />
                 </label>
                 <div className="pair">
                     <label>
-                        Gruppe
+                        {t('editor.group')}
                         <select value={data.group} onChange={(e) => setData('group', e.target.value)}>
-                            <option value="">Alle</option>
-                            {groups(fleet).map(([key, g]) => (
+                            <option value="">{t('jobs.all')}</option>
+                            {groups(fleet, i18n.language).map(([key, g]) => (
                                 <option key={key} value={key}>
                                     {g.name}
                                 </option>
                             ))}
                             {data.group && !group && (
                                 <option value={data.group} disabled>
-                                    Entfernt
+                                    {t('runs.removed')}
                                 </option>
                             )}
                         </select>
                     </label>
                     <label>
-                        Aktion
+                        {t('editor.action')}
                         <select value={data.mode} onChange={(e) => setData('mode', e.target.value as Spec['mode'])}>
-                            <option value="check">Nur prüfen</option>
-                            <option value="apply">Prüfen und aktualisieren</option>
+                            <option value="check">{t('jobs.check')}</option>
+                            <option value="apply">{t('editor.apply')}</option>
                         </select>
                     </label>
                 </div>
@@ -370,29 +378,27 @@ export function JobEditor({ fleet, id, close }: Props) {
                             checked={data.pilot}
                             onChange={(e) => setData('pilot', e.target.checked)}
                         />
-                        Erst auf einem erreichbaren System testen
+                        {t('editor.pilot')}
                     </label>
                 )}
                 <ScopeField targets={targets} value={data.packages} change={(next) => setData('packages', next)} />
                 {data.mode === 'apply' &&
                     ['only', 'except'].includes(data.packages.kind) &&
-                    fleet.automation.apt.autoremove && (
-                        <p>Nach dem Update entfernt APT verwaiste Abhängigkeiten auch außerhalb der Auswahl.</p>
-                    )}
+                    fleet.automation.apt.autoremove && <p>{t('editor.cleanup')}</p>}
                 <ScopeField targets={targets} value={data.docker} change={(next) => setData('docker', next)} docker />
                 <label>
-                    Ausführung
+                    {t('editor.schedule')}
                     <select value={data.rhythm} onChange={(e) => setData('rhythm', e.target.value)}>
-                        <option value="manual">Manuell</option>
-                        <option value="daily">Täglich</option>
-                        <option value="weekly">Wöchentlich</option>
+                        <option value="manual">{t('jobs.manual')}</option>
+                        <option value="daily">{t('jobs.daily')}</option>
+                        <option value="weekly">{t('editor.weekly')}</option>
                     </select>
                 </label>
                 {data.rhythm === 'weekly' && (
                     <fieldset>
-                        <legend>Wochentage</legend>
+                        <legend>{t('editor.days')}</legend>
                         <div className="week">
-                            {days.map((day, i) => (
+                            {weekdays().map((day, i) => (
                                 <label key={day}>
                                     <input
                                         type="checkbox"
@@ -407,10 +413,10 @@ export function JobEditor({ fleet, id, close }: Props) {
                 )}
                 {data.rhythm !== 'manual' && (
                     <fieldset>
-                        <legend>Wartungsfenster</legend>
+                        <legend>{t('editor.window')}</legend>
                         <div className="window">
                             <label>
-                                Beginn
+                                {t('editor.start')}
                                 <input
                                     type="time"
                                     required
@@ -419,7 +425,7 @@ export function JobEditor({ fleet, id, close }: Props) {
                                 />
                             </label>
                             <label>
-                                Dauer (Min.)
+                                {t('editor.duration')}
                                 <input
                                     type="number"
                                     required
@@ -430,7 +436,7 @@ export function JobEditor({ fleet, id, close }: Props) {
                                 />
                             </label>
                             <label>
-                                Zeitzone
+                                {t('editor.zone')}
                                 <input
                                     required
                                     spellCheck={false}

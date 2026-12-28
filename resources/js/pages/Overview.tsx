@@ -1,5 +1,6 @@
 import { Head, Link } from '@inertiajs/react';
 import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Apt, Services } from '@/components/Apt';
 import { Compose } from '@/components/Compose';
 import { Empty, revealSelection, Search, SkipLink } from '@/components/Controls';
@@ -26,6 +27,7 @@ const DirectoryEntry = memo(function DirectoryEntry({
     selected: boolean;
     tab: Tab;
 }) {
+    const { t } = useTranslation();
     const { state, reboot_required } = target.report;
     const stacks = projects(target);
     const { plan, last } = state;
@@ -60,7 +62,7 @@ const DirectoryEntry = memo(function DirectoryEntry({
                         {attention && (
                             <span className="warn">
                                 <Icon icon="warning" size={15} />
-                                <span className="sr-only">Hinweise</span>
+                                <span className="sr-only">{t('common.notes')}</span>
                             </span>
                         )}
                         {updates > 0 && (
@@ -69,9 +71,7 @@ const DirectoryEntry = memo(function DirectoryEntry({
                                     <Icon icon="download" size={14} />
                                     {updates}
                                 </span>
-                                <span className="sr-only">
-                                    {updates} {updates === 1 ? 'Änderung' : 'Änderungen'}
-                                </span>
+                                <span className="sr-only">{t('common.changes', { count: updates })}</span>
                             </>
                         )}
                     </>
@@ -80,7 +80,7 @@ const DirectoryEntry = memo(function DirectoryEntry({
             <small className="toolbar">
                 <span className={`toolbar reachability ${target.online ? 'good' : ''}`}>
                     <i className="dot" />
-                    {target.online ? 'Online' : 'Offline'}
+                    {target.online ? t('common.online') : t('common.offline')}
                 </span>
                 <span className="host truncate" aria-hidden={!!running}>
                     {running?.step ?? target.host}
@@ -169,6 +169,7 @@ function useDirectory(filtered: Target[], target: Target, search: string) {
 }
 
 function Routing({ targets, target, tab }: { targets: Target[]; target: Target; tab: Tab }) {
+    const { t } = useTranslation();
     const [search, setSearch] = useState('');
     const query = search.trim().toLowerCase();
     const filtered = useMemo(() => targets.filter((t) => matches(t, query)), [targets, query]);
@@ -179,30 +180,28 @@ function Routing({ targets, target, tab }: { targets: Target[]; target: Target; 
     const active = current(target);
     const changes = pending(target);
     const packageLabel = plan?.packages.removals?.length
-        ? changes === 1
-            ? 'Änderung'
-            : 'Änderungen'
-        : changes === 1
-          ? 'Update'
-          : 'Updates';
+        ? t('common.changes', { count: changes })
+        : t('common.updates', { count: changes });
     const labels = [
-        ['Pakete', plan ? `${changes} ${packageLabel}` : 'Ungeprüft', 'box'],
-        ['Docker', compose ? `${count} ${count === 1 ? 'Update' : 'Updates'}` : 'Ungeprüft', 'layers'],
+        [t('common.packages'), plan ? packageLabel : t('common.unchecked'), 'box'],
+        [t('nav.Docker'), compose ? t('common.updates', { count }) : t('common.unchecked'), 'layers'],
         [
-            'Dienste',
-            services ? `${services.filter((s) => s.active).length}/${services.length} aktiv` : 'Kein Bestand',
+            t('common.services'),
+            services
+                ? t('overview.active', { active: services.filter((s) => s.active).length, total: services.length })
+                : t('overview.noInventory'),
             'pulse',
         ],
-        ['Agent', target.online ? `v${target.report.version}` : 'Offline', 'monitor'],
+        [t('common.agent'), target.online ? `v${target.report.version}` : t('common.offline'), 'monitor'],
     ] as const;
     const lane = activeLane(target, tab);
     return (
-        <section className="routing" aria-label="System und Bereich wählen">
+        <section className="routing" aria-label={t('overview.routing')}>
             <div className="directory">
                 <div className="toolbar directory-controls">
                     <Search
-                        label="Name oder Adresse"
-                        placeholder={before || after ? 'Suchen' : undefined}
+                        label={t('overview.nameOrAddress')}
+                        placeholder={before || after ? t('common.search') : undefined}
                         value={search}
                         onChange={setSearch}
                     />
@@ -210,7 +209,7 @@ function Routing({ targets, target, tab }: { targets: Target[]; target: Target; 
                         <div className="toolbar directory-pages">
                             <button
                                 className="square"
-                                aria-label="Vorherige Systeme"
+                                aria-label={t('overview.previous')}
                                 disabled={!before}
                                 onClick={() => move(-1)}
                             >
@@ -218,7 +217,7 @@ function Routing({ targets, target, tab }: { targets: Target[]; target: Target; 
                             </button>
                             <button
                                 className="square"
-                                aria-label="Weitere Systeme"
+                                aria-label={t('overview.more')}
                                 disabled={!after}
                                 onClick={() => move(1)}
                             >
@@ -227,7 +226,7 @@ function Routing({ targets, target, tab }: { targets: Target[]; target: Target; 
                         </div>
                     )}
                 </div>
-                {(before || after) && <SkipLink to="bereiche">Systemliste überspringen</SkipLink>}
+                {(before || after) && <SkipLink to="bereiche">{t('overview.skip')}</SkipLink>}
                 <div
                     className={filtered.some(longName) ? 'directory-list long-names' : 'directory-list'}
                     ref={list}
@@ -236,20 +235,22 @@ function Routing({ targets, target, tab }: { targets: Target[]; target: Target; 
                     {filtered.map((t) => (
                         <DirectoryEntry key={t.id} target={t} selected={t === target} tab={tab} />
                     ))}
-                    {!filtered.length && <p role="status">Kein System gefunden.</p>}
+                    {!filtered.length && <p role="status">{t('overview.noMatches')}</p>}
                 </div>
             </div>
             <div className="route-signal">
                 {source === undefined && (
                     <div className="toolbar signal-source">
-                        <small>Ausgewählt:</small>
+                        <small>{t('overview.selected')}</small>
                         <strong className="truncate">{name(target)}</strong>
-                        <small className={target.online ? 'good' : ''}>{target.online ? 'Online' : 'Offline'}</small>
+                        <small className={target.online ? 'good' : ''}>
+                            {target.online ? t('common.online') : t('common.offline')}
+                        </small>
                     </div>
                 )}
                 <Signal horizontal={horizontal} source={source} online={target.online} lane={lane} active={!!active} />
             </div>
-            <nav id="bereiche" aria-label={`Bereiche von ${name(target)}`} className="routes">
+            <nav id="bereiche" aria-label={t('overview.sections', { name: name(target) })} className="routes">
                 {lanes.map((key, index) => (
                     <Link
                         key={key}
@@ -265,8 +266,8 @@ function Routing({ targets, target, tab }: { targets: Target[]; target: Target; 
                             <small>
                                 {index === lane && active
                                     ? target.online
-                                        ? 'Auftrag läuft'
-                                        : 'Unterbrochen'
+                                        ? t('overview.running')
+                                        : t('overview.interrupted')
                                     : labels[index][1]}
                             </small>
                         </span>
@@ -278,44 +279,46 @@ function Routing({ targets, target, tab }: { targets: Target[]; target: Target; 
 }
 
 function Stats({ targets }: { targets: Target[] }) {
+    const { t } = useTranslation();
     const open = targets.flatMap((t) => t.report.state.plan?.packages.updates ?? []);
     const unchecked = targets.filter((t) => !t.report.state.plan).length;
     return (
         <div className="page-meta">
             <span className="toolbar">
                 <i className="dot good" />
-                {targets.filter((t) => t.online).length}/{targets.length} online
+                {t('overview.online', {
+                    online: targets.filter((target) => target.online).length,
+                    total: targets.length,
+                })}
             </span>
             {unchecked < targets.length && (
                 <>
-                    <span>
-                        {open.length} {open.length === 1 ? 'APT-Update' : 'APT-Updates'}
-                    </span>
+                    <span>{t('overview.aptUpdates', { count: open.length })}</span>
                     <span className={`toolbar ${open.some((pkg) => pkg.security) ? 'warn' : ''}`}>
                         <Icon icon="shield" size={15} />
                         {securityUpdates(open)}
                     </span>
                 </>
             )}
-            {unchecked > 0 && <span>{unchecked} ungeprüft</span>}
+            {unchecked > 0 && <span>{t('overview.unchecked', { count: unchecked })}</span>}
         </div>
     );
 }
 
 export default function Overview({ fleet, system, tab, activity, runs = [] }: Props) {
+    const { t } = useTranslation();
     const targets = sorted(fleet.targets);
     const target = system ? targets.find((t) => t.id === system) : targets[0];
     if (!targets.length)
         return (
             <main id="content" className="first-run">
-                <Head title="Systeme" />
+                <Head title={t('nav.Overview')} />
                 <div>
-                    <span className="eyebrow">Zentrale · v{fleet.central.version}</span>
-                    <h1>Erstes System verbinden</h1>
-                    <p>
-                        Installiere den Agenten auf Debian, Ubuntu, Proxmox VE oder Raspberry Pi OS. Er prüft die Pakete
-                        direkt nach dem Start. Du entscheidest, wann er Updates installiert.
-                    </p>
+                    <span className="eyebrow">
+                        {t('overview.controller')} · v{fleet.central.version}
+                    </span>
+                    <h1>{t('overview.first')}</h1>
+                    <p>{t('overview.intro')}</p>
                     <Enrollment central={fleet.central} />
                 </div>
                 <div className="route-signal">
@@ -326,10 +329,10 @@ export default function Overview({ fleet, system, tab, activity, runs = [] }: Pr
     if (!target)
         return (
             <main id="content">
-                <Head title="System nicht gefunden" />
-                <Empty icon="database" title="System nicht gefunden">
+                <Head title={t('common.noSystem')} />
+                <Empty icon="database" title={t('common.noSystem')}>
                     <Link href="/" className="button">
-                        Alle Systeme
+                        {t('common.allSystems')}
                     </Link>
                 </Empty>
             </main>
@@ -337,9 +340,9 @@ export default function Overview({ fleet, system, tab, activity, runs = [] }: Pr
     const { last } = target.report.state;
     return (
         <main id="content" className="overview">
-            <Head title={system ? name(target) : 'Systeme'} />
+            <Head title={system ? name(target) : t('nav.Overview')} />
             <div className="page-title between">
-                <h1>Systeme</h1>
+                <h1>{t('nav.Overview')}</h1>
                 <Stats targets={targets} />
                 <Enrollment central={fleet.central} />
             </div>
@@ -348,7 +351,7 @@ export default function Overview({ fleet, system, tab, activity, runs = [] }: Pr
                 <aside className="metadata">
                     <div className="identity">
                         <span className={`eyebrow ${target.online ? 'good' : ''}`}>
-                            {target.online ? 'Online' : 'Offline'}
+                            {target.online ? t('common.online') : t('common.offline')}
                         </span>
                         <h2>{name(target)}</h2>
                         <code>{target.host}</code>
@@ -364,9 +367,9 @@ export default function Overview({ fleet, system, tab, activity, runs = [] }: Pr
                         aria-current={tab === 'laeufe' ? 'page' : undefined}
                     >
                         <span>
-                            Läufe
+                            {t('overview.runs')}
                             <small className="block">
-                                {last ? `Zuletzt: ${time(last.finished)}` : 'Noch kein Lauf'}
+                                {last ? t('overview.last', { time: time(last.finished) }) : t('runs.empty')}
                             </small>
                         </span>
                         <Icon icon="clock" />
@@ -382,7 +385,7 @@ export default function Overview({ fleet, system, tab, activity, runs = [] }: Pr
                     {tab === 'docker' && <Compose target={target} />}
                     {tab === 'laeufe' && (
                         <>
-                            <h2>Läufe · letzte 30 Tage</h2>
+                            <h2>{t('overview.recent')}</h2>
                             <Runs runs={runs.filter((run) => run.target === target.id)} />
                         </>
                     )}

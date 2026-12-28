@@ -1,4 +1,5 @@
 import '../css/app.css';
+import './i18n';
 import { createInertiaApp, router } from '@inertiajs/react';
 import { productName } from '@/components/Controls';
 import Frame from '@/layouts/Frame';

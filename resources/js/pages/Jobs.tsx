@@ -1,23 +1,14 @@
 import { Head, Link, useForm } from '@inertiajs/react';
 import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Empty, ErrorMessage } from '@/components/Controls';
 import { Icon } from '@/components/Icon';
-import { days, GroupEditor, groups, JobEditor, zone } from '@/components/JobEditor';
-import { configHeaders, current, name, sorted, time } from '@/fleet';
-import type { BatchState, Fleet, Rule, Scope, Target } from '@/types/fleet';
-
-const states: Record<BatchState, string> = {
-    waiting: 'Wartet',
-    sent: 'Gestartet',
-    success: 'Erfolgreich',
-    error: 'Fehler',
-    unknown: 'Unklar',
-    missed: 'Verpasst',
-    blocked: 'Angehalten',
-    unsupported: 'Agent zu alt',
-};
+import { GroupEditor, groups, JobEditor, zone } from '@/components/JobEditor';
+import { configHeaders, current, name, sorted, time, weekdays } from '@/fleet';
+import type { Fleet, Rule, Scope, Target } from '@/types/fleet';
 
 function Batch({ batch, targets }: { batch: NonNullable<Rule['last']>; targets: Target[] }) {
+    const { t } = useTranslation();
     const entries = Object.entries(batch.targets);
     const ok = entries.filter(([, item]) => item.state === 'success').length;
     return (
@@ -30,9 +21,7 @@ function Batch({ batch, targets }: { batch: NonNullable<Rule['last']>; targets: 
                         <i key={key} className={state} />
                     ))}
                 </div>
-                <span>
-                    {ok}/{entries.length} erfolgreich
-                </span>
+                <span>{t('jobs.complete', { ok, total: entries.length })}</span>
             </summary>
             {entries.map(([key, { state }]) => {
                 const target = targets.find((t) => t.id === key);
@@ -42,13 +31,13 @@ function Batch({ batch, targets }: { batch: NonNullable<Rule['last']>; targets: 
                         {target ? (
                             <Link className="text-link" href={`/systeme/${key}/laeufe`}>
                                 {name(target)}
-                                {key === batch.pilot && ' · Vorabtest'}
+                                {key === batch.pilot && ` · ${t('jobs.pilot')}`}
                             </Link>
                         ) : (
-                            <span>Entfernt</span>
+                            <span>{t('runs.removed')}</span>
                         )}
                         {state === 'sent' && job && job.job.id === batch.targets[key].job && <code>{job.step}</code>}
-                        <span className={state}>{states[state]}</span>
+                        <span className={state}>{t(`batch.${state}`)}</span>
                     </div>
                 );
             })}
@@ -65,14 +54,16 @@ function Timing({
 }: {
     rule: Rule;
 }) {
+    const { t } = useTranslation();
     if (!schedule)
         return (
             <span className="toolbar text-muted">
                 <Icon icon="clock" size={15} />
-                Manuell
+                {t('jobs.manual')}
             </span>
         );
-    const rhythm = schedule.days.length === 7 ? 'Täglich' : schedule.days.map((d) => days[d - 1]).join(', ');
+    const rhythm =
+        schedule.days.length === 7 ? t('jobs.daily') : schedule.days.map((d) => weekdays()[d - 1]).join(', ');
     return (
         <div>
             <span>
@@ -80,32 +71,38 @@ function Timing({
             </span>
             <small className={`block ${paused ? 'warn' : ''}`}>
                 {paused
-                    ? 'Zeitplan pausiert'
+                    ? t('jobs.paused')
                     : next
-                      ? `Nächster Start: ${time(next)}${schedule.zone !== zone ? ' lokal' : ''}`
-                      : 'Kein Start geplant'}
+                      ? t(schedule.zone !== zone ? 'jobs.nextLocal' : 'jobs.next', { time: time(next) })
+                      : t('jobs.noStart')}
             </small>
         </div>
     );
 }
 
 function Summary({ scope, title }: { scope: Scope | null; title: string }) {
+    const { t } = useTranslation();
     if (!scope) return null;
     return (
         <p>
             <b>{title}:</b>{' '}
-            {scope.kind === 'all' ? 'Alle' : `${scope.kind === 'except' ? 'Alle außer ' : ''}${scope.names.join(', ')}`}
+            {scope.kind === 'all'
+                ? t('jobs.all')
+                : scope.kind === 'except'
+                  ? t('jobs.except', { names: scope.names.join(', ') })
+                  : scope.names.join(', ')}
         </p>
     );
 }
 
 function JobRow({ fleet, id, rule, edit }: { fleet: Fleet; id: string; rule: Rule; edit: () => void }) {
+    const { t } = useTranslation();
     const { spec, paused, last } = rule;
     const active = Object.values(last?.targets ?? {}).some((item) => item.state === 'sent' || item.state === 'waiting');
     const group = spec.group ? fleet.automation.groups[spec.group] : null;
     const empty = !(group?.targets ?? fleet.targets).length;
     const form = useForm({ id, action: 'run' });
-    const pause = paused ? 'Fortsetzen' : 'Pausieren';
+    const pause = paused ? t('jobs.resume') : t('jobs.pause');
     function run(action: 'run' | 'pause') {
         form.transform(() => (action === 'run' ? { action, id } : { action, id, paused: !paused }));
         form.post('/automatisierung', { headers: configHeaders(fleet.config_revision), preserveScroll: true });
@@ -116,15 +113,15 @@ function JobRow({ fleet, id, rule, edit }: { fleet: Fleet; id: string; rule: Rul
                 <div>
                     <h3>{spec.name}</h3>
                     <p>
-                        {group?.name ?? 'Alle'} · {spec.mode === 'check' ? 'Nur prüfen' : 'Aktualisieren'}
-                        {spec.pilot && ' · Vorabtest'}
+                        {group?.name ?? t('jobs.all')} · {spec.mode === 'check' ? t('jobs.check') : t('apt.update')}
+                        {spec.pilot && ` · ${t('jobs.pilot')}`}
                     </p>
                 </div>
                 <Timing rule={rule} />
                 <div className="toolbar">
                     <button disabled={active || empty || form.processing} onClick={() => run('run')}>
                         <Icon icon={active ? 'pulse' : 'play'} />
-                        {active ? 'Läuft' : 'Starten'}
+                        {active ? t('map.running') : t('common.start')}
                         <span className="sr-only"> · {spec.name}</span>
                     </button>
                     {spec.schedule && (
@@ -140,8 +137,8 @@ function JobRow({ fleet, id, rule, edit }: { fleet: Fleet; id: string; rule: Rul
                     )}
                     <button
                         className="plain square"
-                        title="Job bearbeiten"
-                        aria-label={`Job ${spec.name} bearbeiten`}
+                        title={t('jobs.edit')}
+                        aria-label={t('jobs.editName', { name: spec.name })}
                         disabled={active || form.processing}
                         onClick={edit}
                     >
@@ -160,36 +157,36 @@ function JobRow({ fleet, id, rule, edit }: { fleet: Fleet; id: string; rule: Rul
 }
 
 export default function Jobs({ fleet }: { fleet: Fleet }) {
+    const { t, i18n } = useTranslation();
     const [editor, setEditor] = useState<{ type: 'rule' | 'group'; id?: string }>();
     const close = () => setEditor(undefined);
     const rules = Object.entries(fleet.automation.rules).sort(
-        ([, a], [, b]) => (a.next ?? Infinity) - (b.next ?? Infinity) || a.spec.name.localeCompare(b.spec.name, 'de'),
+        ([, a], [, b]) =>
+            (a.next ?? Infinity) - (b.next ?? Infinity) || a.spec.name.localeCompare(b.spec.name, i18n.language),
     );
     return (
         <main id="content">
-            <Head title="Jobs" />
+            <Head title={t('nav.Jobs')} />
             <div className="page-title between">
                 <div className="page-meta">
-                    <h1>Jobs</h1>
-                    <span>
-                        {rules.length} {rules.length === 1 ? 'Wartungsjob' : 'Wartungsjobs'}
-                    </span>
+                    <h1>{t('nav.Jobs')}</h1>
+                    <span>{t('jobs.count', { count: rules.length })}</span>
                 </div>
                 <button className="primary" onClick={() => setEditor({ type: 'rule' })}>
                     <Icon icon="plus" />
-                    Job erstellen
+                    {t('jobs.create')}
                 </button>
             </div>
             <div className="planner">
                 <aside>
-                    <h2>Gruppen</h2>
+                    <h2>{t('jobs.groups')}</h2>
                     <div className="group-row">
                         <h3>
-                            Alle <small>{fleet.targets.length}</small>
+                            {t('jobs.all')} <small>{fleet.targets.length}</small>
                         </h3>
-                        <p>Alle aktuellen und künftigen Systeme</p>
+                        <p>{t('jobs.everySystem')}</p>
                     </div>
-                    {groups(fleet).map(([id, group]) => {
+                    {groups(fleet, i18n.language).map(([id, group]) => {
                         const members = sorted(fleet.targets.filter((t) => group.targets.includes(t.id)));
                         return (
                             <div key={id} className="group-row">
@@ -199,23 +196,23 @@ export default function Jobs({ fleet }: { fleet: Fleet }) {
                                     </h3>
                                     <button
                                         className="plain square"
-                                        title="Gruppe bearbeiten"
-                                        aria-label={`Gruppe ${group.name} bearbeiten`}
+                                        title={t('jobs.editGroup')}
+                                        aria-label={t('jobs.editGroupName', { name: group.name })}
                                         onClick={() => setEditor({ type: 'group', id })}
                                     >
                                         <Icon icon="edit" />
                                     </button>
                                 </div>
-                                <p>{members.map(name).join(', ') || 'Keine Systeme'}</p>
+                                <p>{members.map(name).join(', ') || t('jobs.noSystems')}</p>
                             </div>
                         );
                     })}
                     <button className="mt-4" onClick={() => setEditor({ type: 'group' })}>
                         <Icon icon="plus" />
-                        Gruppe erstellen
+                        {t('jobs.createGroup')}
                     </button>
                 </aside>
-                <section aria-label="Wartungsjobs">
+                <section aria-label={t('jobs.title')}>
                     {rules.length ? (
                         rules.map(([id, rule]) => (
                             <JobRow
@@ -227,8 +224,8 @@ export default function Jobs({ fleet }: { fleet: Fleet }) {
                             />
                         ))
                     ) : (
-                        <Empty icon="jobs" title="Noch keine Jobs">
-                            <p>Prüfe einzelne Pakete täglich oder aktualisiere eine Gruppe jede Woche.</p>
+                        <Empty icon="jobs" title={t('jobs.empty')}>
+                            <p>{t('jobs.hint')}</p>
                         </Empty>
                     )}
                 </section>

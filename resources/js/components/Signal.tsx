@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Icon } from './Icon';
 import { drawRoots, type RootState } from './wurzelstrom';
 
 export function Signal({ source, horizontal, online, lane, active }: RootState) {
+    const { t } = useTranslation();
     const canvas = useRef<HTMLCanvasElement>(null);
     const elapsed = useRef(0);
     const [paused, setPaused] = useState(false);
@@ -60,7 +62,7 @@ export function Signal({ source, horizontal, online, lane, active }: RootState) 
         };
     }, [source, horizontal, online, lane, active, paused]);
 
-    const label = paused ? 'Animation fortsetzen' : 'Animation pausieren';
+    const label = paused ? t('overview.resumeAnimation') : t('overview.pauseAnimation');
     return (
         <>
             <canvas ref={canvas} className="signal" aria-hidden="true" />
