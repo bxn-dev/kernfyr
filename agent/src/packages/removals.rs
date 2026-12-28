@@ -84,6 +84,12 @@ fn critical(name: &str, kernel: &str) -> bool {
             | "libssl3"
             | "libssl3t64"
             | "proxmox-ve"
+            | "proxmox-backup-server"
+            | "proxmox-backup"
+            | "proxmox-backup-client"
+            | "openmediavault"
+            | "openmediavault-keyring"
+            | "salt-minion"
             | "pve-manager"
             | "pve-cluster"
             | "qemu-server"
@@ -143,6 +149,8 @@ mod tests {
         assert!(check(&mut held, row, "7.0-pve").is_err());
         for package in [
             "proxmox-ve",
+            "proxmox-backup-server",
+            "openmediavault",
             "pve-manager",
             "raspi-firmware",
             "proxmox-kernel-7.0-pve-signed",

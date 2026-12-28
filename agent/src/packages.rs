@@ -322,6 +322,17 @@ fn parse(text: &str, holds: &str, method: AptMethod) -> Result<Packages> {
                 None => (before, None),
             };
             let to = after.split_whitespace().next().context(INVALID)?;
+            // A vendor release migration is not an ordinary package upgrade.
+            if matches!(base(name), "openmediavault" | "proxmox-backup-server") {
+                ensure!(
+                    from.as_deref()
+                        .and_then(|v| v.split_once('.'))
+                        .is_some_and(|(major, _)| to
+                            .split_once('.')
+                            .is_some_and(|(next, _)| next == major)),
+                    "Erstinstallation oder Versionswechsel der Appliance lokal durchführen."
+                );
+            }
             let arch = after
                 .split_once(" [")
                 .and_then(|(_, s)| s.split_once("])"))
@@ -526,6 +537,21 @@ pub async fn verify(expected: &Packages) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn storage_appliance_packages_cannot_change_release_via_apt() {
+        for name in ["openmediavault", "proxmox-backup-server:amd64"] {
+            let plan = format!(
+                "1 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\nInst {name} [4.1] (4.2 mirror [amd64])"
+            );
+            assert!(parse(&plan, "", AptMethod::FullUpgrade).is_ok());
+            assert!(parse(&plan.replace("4.2", "5.0"), "", AptMethod::FullUpgrade).is_err());
+            let first_install = plan
+                .replace(" [4.1]", "")
+                .replace("1 upgraded, 0", "0 upgraded, 1");
+            assert!(parse(&first_install, "", AptMethod::Install).is_err());
+        }
+    }
 
     const SIMULATION: &str = "The following packages have been kept back:
   app held

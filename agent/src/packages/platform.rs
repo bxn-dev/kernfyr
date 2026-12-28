@@ -9,6 +9,8 @@ enum Distribution {
     Debian,
     Ubuntu,
     Proxmox,
+    BackupServer,
+    OpenMediaVault(&'static str),
     RaspberryPi,
 }
 
@@ -21,7 +23,7 @@ pub struct Platform {
 impl Platform {
     pub async fn detect() -> Result<Self> {
         let release = fs::read_to_string("/etc/os-release")?;
-        // PVE and 64-bit Raspberry Pi OS both identify as Debian. Inspect
+        // Several appliances identify as Debian. Inspect
         // installed packages, not the kernel (a container shares its host's).
         let installed = run(
             command("dpkg-query").args(["-W", "-f=${Package} ${Version} ${db:Status-Status}\\n"]),
@@ -50,14 +52,30 @@ impl Platform {
         };
         let codename = field("VERSION_CODENAME")?;
         let pretty = field("PRETTY_NAME")?;
-        let (distribution, name) = match (field("ID")?, codename) {
+        let id = field("ID")?;
+        let appliance = "Installation oder Debian-Version von Proxmox Backup Server oder OpenMediaVault prüfen.";
+        for line in installed.lines() {
+            if line.starts_with("proxmox-backup-server ") || line.starts_with("openmediavault ") {
+                ensure!(
+                    line.ends_with(" installed") || line.ends_with(" config-files"),
+                    appliance
+                );
+            }
+        }
+        let pbs = version("proxmox-backup-server");
+        let omv = version("openmediavault");
+        ensure!(
+            id == "debian" || (pbs.is_none() && omv.is_none()),
+            appliance
+        );
+        let (distribution, name) = match (id, codename) {
             ("ubuntu", "jammy" | "noble" | "resolute" | "stonking") => {
                 (Distribution::Ubuntu, pretty.to_owned())
             }
             (id @ ("debian" | "raspbian"), "bookworm" | "trixie") => {
                 let debian = if codename == "bookworm" { 12 } else { 13 };
-                match (version("proxmox-ve"), version("pve-manager")) {
-                    (Some(meta), Some(manager)) => {
+                match (version("proxmox-ve"), version("pve-manager"), pbs, omv) {
+                    (Some(meta), Some(manager), None, None) => {
                         let major = if debian == 12 { "8." } else { "9." };
                         ensure!(
                             manager.starts_with(major) && meta.starts_with(major),
@@ -68,7 +86,27 @@ impl Platform {
                             format!("Proxmox VE {manager} (Debian {debian})"),
                         )
                     }
-                    (None, None)
+                    (None, None, Some(version), None) => {
+                        let major = if debian == 12 { "3." } else { "4." };
+                        ensure!(version.starts_with(major), appliance);
+                        (
+                            Distribution::BackupServer,
+                            format!("Proxmox Backup Server {version} (Debian {debian})"),
+                        )
+                    }
+                    (None, None, None, Some(version)) => {
+                        let (major, archive) = if debian == 12 {
+                            ("7.", "sandworm")
+                        } else {
+                            ("8.", "synchrony")
+                        };
+                        ensure!(version.starts_with(major), appliance);
+                        (
+                            Distribution::OpenMediaVault(archive),
+                            format!("OpenMediaVault {version} (Debian {debian})"),
+                        )
+                    }
+                    (None, None, None, None)
                         if id == "raspbian"
                             || (pi_image && version("raspberrypi-sys-mods").is_some()) =>
                     {
@@ -77,12 +115,15 @@ impl Platform {
                             format!("Raspberry Pi OS {debian} ({codename})"),
                         )
                     }
-                    (None, None) => (Distribution::Debian, pretty.to_owned()),
-                    _ => bail!("Proxmox unvollständig. proxmox-ve und pve-manager lokal prüfen."),
+                    (None, None, None, None) => (Distribution::Debian, pretty.to_owned()),
+                    (_, _, None, None) => {
+                        bail!("Proxmox unvollständig. proxmox-ve und pve-manager lokal prüfen.")
+                    }
+                    _ => bail!(appliance),
                 }
             }
             _ => bail!(
-                "Unterstützt: Debian 12/13, Ubuntu 22.04/24.04/26.04/26.10, Proxmox VE 8/9 und Raspberry Pi OS 12/13."
+                "Unterstützt: Debian 12/13, Ubuntu 22.04/24.04/26.04/26.10, Proxmox VE 8/9, Proxmox Backup Server 3/4, OpenMediaVault 7/8 und Raspberry Pi OS 12/13."
             ),
         };
         Ok(Self {
@@ -95,7 +136,10 @@ impl Platform {
     pub fn upgrade(&self) -> Operation {
         match self.distribution {
             Distribution::Debian | Distribution::Ubuntu => Operation::Upgrade,
-            Distribution::Proxmox | Distribution::RaspberryPi => Operation::FullUpgrade,
+            Distribution::Proxmox
+            | Distribution::BackupServer
+            | Distribution::OpenMediaVault(_)
+            | Distribution::RaspberryPi => Operation::FullUpgrade,
         }
     }
 
@@ -116,6 +160,30 @@ impl Platform {
             let &[release, name, site, origin, suite, component] = fields.as_slice() else {
                 bail!(INVALID);
             };
+            if let Distribution::OpenMediaVault(archive) = self.distribution {
+                // OMV ships this flat, trusted local cache without a Release file.
+                if line
+                    == "./|$(CODENAME)|file:/var/cache/openmediavault/archives|$(ORIGIN)|$(SUITE)|$(COMPONENT)"
+                {
+                    continue;
+                }
+                if release == archive && name == archive {
+                    if origin == "openmediavault.org archive"
+                        && suite == archive
+                        && matches!(component, "main" | "partner")
+                    {
+                        vendor |= component == "main";
+                        continue;
+                    }
+                    if site == "https://openmediavault-plugin-developers.github.io/packages/debian"
+                        && origin == "$(ORIGIN)"
+                        && suite == "$(SUITE)"
+                        && component == "main"
+                    {
+                        continue;
+                    }
+                }
+            }
             // Docker CE publishes Suite but no Codename.
             if release == codename
                 && name == "$(CODENAME)"
@@ -125,8 +193,22 @@ impl Platform {
             {
                 continue;
             }
+            let trusted = match self.distribution {
+                Distribution::BackupServer if origin == "Proxmox" => {
+                    release == codename
+                        && name == codename
+                        && matches!(component, "pbs-enterprise" | "pbs-no-subscription")
+                }
+                Distribution::BackupServer | Distribution::OpenMediaVault(_) => {
+                    origin == "Debian"
+                        || (origin == "Debian Backports"
+                            && release.ends_with("-backports")
+                            && name == release)
+                }
+                _ => true,
+            };
             ensure!(
-                allowed(release) && allowed(name),
+                trusted && allowed(release) && allowed(name),
                 "Fremde oder wechselnde Paketquelle. Nur Quellen für {codename} mit festem Codenamen verwenden."
             );
             if release == codename && name == codename {
@@ -144,6 +226,8 @@ impl Platform {
                                 "pve-enterprise" | "pve-no-subscription" | "pve-test" | "pvetest"
                             )
                     }
+                    Distribution::BackupServer => origin == "Proxmox",
+                    Distribution::OpenMediaVault(_) => false,
                     Distribution::RaspberryPi => origin == "Raspberry Pi Foundation",
                     _ => true,
                 };
@@ -208,6 +292,68 @@ mod tests {
         }
         assert!(system("debian", "bullseye", "", false).is_err());
         assert!(system("linuxmint", "noble", "", false).is_err());
+    }
+
+    #[test]
+    fn storage_appliances_require_matching_server_and_stable_sources() {
+        for (code, archive, omv, pbs) in [
+            ("bookworm", "sandworm", 7, 3),
+            ("trixie", "synchrony", 8, 4),
+        ] {
+            let base = DEBIAN.replace("bookworm", code);
+            let detect = |packages: &str| system("debian", code, packages, false);
+            let omv_package = format!("openmediavault {omv}.4.1-1 installed");
+            let pbs_package = format!("proxmox-backup-server {pbs}.1.0-1 installed");
+            let storage = detect(&omv_package).unwrap();
+            let backup = detect(&pbs_package).unwrap();
+            for platform in [&storage, &backup] {
+                assert!(matches!(platform.upgrade(), Operation::FullUpgrade));
+                assert!(platform.check_sources(&base).is_err());
+            }
+            assert!(storage.name.starts_with("OpenMediaVault"));
+            assert!(backup.name.starts_with("Proxmox Backup Server"));
+            let omv_sources = format!(
+                "{base}\nPackages|{archive}|{archive}|mirror|openmediavault.org archive|{archive}|main\n\
+                Packages|./|$(CODENAME)|file:/var/cache/openmediavault/archives|$(ORIGIN)|$(SUITE)|$(COMPONENT)\n\
+                Packages|{archive}|{archive}|https://openmediavault-plugin-developers.github.io/packages/debian|$(ORIGIN)|$(SUITE)|main"
+            );
+            storage.check_sources(&omv_sources).unwrap();
+            for changed in [
+                omv_sources.replace(archive, "testing"),
+                omv_sources.replace("/var/cache", "/tmp"),
+                omv_sources.replace("openmediavault.org archive", "other"),
+            ] {
+                assert!(storage.check_sources(&changed).is_err());
+            }
+            let sources =
+                format!("{base}\nPackages|{code}|{code}|mirror|Proxmox|stable|pbs-no-subscription");
+            backup.check_sources(&sources).unwrap();
+            for (os, indexes) in [(&backup, &sources), (&storage, &omv_sources)] {
+                let extra = format!("{indexes}\nPackages|{code}|{code}|mirror|other|stable|main");
+                assert!(os.check_sources(&extra).is_err());
+                let backports = format!(
+                    "{indexes}\nPackages|{code}-backports|{code}-backports|mirror|Debian Backports|stable-backports|main"
+                );
+                os.check_sources(&backports).unwrap();
+            }
+            for component in ["pbstest", "pbs-test", "pve-enterprise"] {
+                assert!(
+                    backup
+                        .check_sources(&sources.replace("pbs-no-subscription", component))
+                        .is_err()
+                );
+            }
+            assert!(detect(&format!("{omv_package}\n{pbs_package}")).is_err());
+            assert!(detect(&format!("{pbs_package}\nproxmox-ve 8.0 installed")).is_err());
+            assert!(detect("openmediavault 6.0 installed").is_err());
+            assert!(detect("proxmox-backup-server 4.0 unpacked").is_err());
+            assert!(matches!(
+                detect("proxmox-backup-client 4.0 installed")
+                    .unwrap()
+                    .upgrade(),
+                Operation::Upgrade
+            ));
+        }
     }
 
     #[test]
