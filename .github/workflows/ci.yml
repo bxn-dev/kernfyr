@@ -18,15 +18,19 @@ jobs:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
                   persist-credentials: false
-            - name: Check release version
+            - name: Check release version and tag commit
               if: github.ref_type == 'tag'
+              env:
+                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
               run: |
                   version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "updater") | .version')
                   if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
                     echo "::error::Expected v$version for this checkout, got $GITHUB_REF_NAME"
                     exit 1
                   fi
-            - run: shellcheck --severity=warning .github/release.sh docker/*.sh agent/install.sh
+                  bash .github/check-tag.sh
+            - run: shellcheck --severity=warning .github/*.sh docker/*.sh agent/install.sh
+            - run: bash .github/test-tag.sh
             - run: cargo fmt --all -- --check
             - run: cargo clippy --locked --workspace --all-targets -- -D warnings
             - run: cargo test --locked --workspace

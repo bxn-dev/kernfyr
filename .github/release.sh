@@ -7,15 +7,6 @@ image="ghcr.io/${GITHUB_REPOSITORY,,}"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-check_tag() {
-    local commit
-    commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$tag" --jq .sha)
-    if [[ "$commit" != "$GITHUB_SHA" ]]; then
-        echo "Tag $tag no longer points to the tested commit." >&2
-        exit 1
-    fi
-}
-
 # A rerun must not replace the image behind an existing release.
 gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name' > "$work/releases"
 if grep -Fxq "$tag" "$work/releases"; then
@@ -37,7 +28,7 @@ for arch in amd64 arm64; do
     archives+=("$archive")
 done
 podman manifest create localhost/kernfyr:release "${archives[@]}"
-check_tag
+bash .github/check-tag.sh
 podman login --authfile "$work/auth.json" --username "$GITHUB_ACTOR" --password-stdin ghcr.io <<< "$GH_TOKEN"
 podman manifest push --authfile "$work/auth.json" --all --digestfile "$work/digest" \
     localhost/kernfyr:release "docker://$image:$tag"
@@ -51,7 +42,7 @@ sh docker/release-compose.sh "$image@$digest" > "$work/compose.yaml"
 docker compose -f "$work/compose.yaml" config -q
 (cd "$work" && sha256sum compose.yaml > SHA256SUMS)
 
-check_tag
+bash .github/check-tag.sh
 gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Kernfyr $tag" \
     --generate-notes --notes "Linux amd64 and arm64
 
