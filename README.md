@@ -18,17 +18,20 @@ Kernfyr is a self-hosted web interface for updating systems.
 
 ## Quick start
 
-On a Linux host (amd64 or arm64) with Git, Docker Engine, BuildKit and the
-Compose plugin:
+On a Linux host (amd64 or arm64) with Docker Compose, save
+[compose.yaml](https://github.com/bxn-dev/kernfyr/releases/latest/download/compose.yaml)
+in an empty directory and run:
 
 ```sh
-git clone https://github.com/bxn-dev/kernfyr.git
-cd kernfyr
-docker compose up -d --build
+docker compose up -d
 ```
 
 The first person to open [http://127.0.0.1:8080](http://127.0.0.1:8080) sets
 the admin password.
+
+For your own Compose file, use the `ghcr.io/bxn-dev/kernfyr` image tag from
+the [release notes](https://github.com/bxn-dev/kernfyr/releases/latest).
+Use `127.0.0.1:8080:8000` for the port mapping and mount a volume at `/app/storage`.
 
 The interface defaults to English. Run `LANG=de docker compose up -d` to
 start in German. **Settings → Language** overrides the default in this browser.
@@ -38,6 +41,17 @@ For a remote Docker host, forward the port over SSH first:
 ```sh
 ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 USER@DOCKER-HOST
 ```
+
+<details>
+<summary>Build from source</summary>
+
+```sh
+git clone https://github.com/bxn-dev/kernfyr.git
+cd kernfyr
+docker compose up -d --build
+```
+
+</details>
 
 ## Connect a system
 

@@ -53,7 +53,17 @@ docker compose -f "$work/compose.yaml" config -q
 
 check_tag
 gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Kernfyr $tag" \
-    --generate-notes --notes "Controller for Linux amd64 and arm64: \`$image@$digest\`
+    --generate-notes --notes "Linux amd64 and arm64
 
-Download both files, run \`sha256sum -c SHA256SUMS\`, then \`docker compose up -d\`." \
+Download \`compose.yaml\` and \`SHA256SUMS\` into an empty directory, then run:
+
+    sha256sum -c SHA256SUMS && docker compose up -d
+
+Open http://127.0.0.1:8080 and set the admin password.
+
+To pull the image separately:
+
+    docker pull $image:$tag
+
+The Compose file pins \`$image@$digest\`." \
     "$work/compose.yaml" "$work/SHA256SUMS"
