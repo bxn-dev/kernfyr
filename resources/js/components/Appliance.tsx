@@ -143,12 +143,34 @@ function HomeBackup({ device, close }: Props & { close: () => void }) {
 
 type Offer = { plan: string; item: Component };
 
+function Download({ device, plan, item }: Props & Offer) {
+    const { t } = useTranslation();
+    const form = useForm({ action: 'download', plan, version: item.latest });
+    return (
+        <form
+            className="inline-job"
+            onSubmit={(event) => {
+                event.preventDefault();
+                form.post(`/appliances/${device.id}/auftraege`, { preserveScroll: true });
+            }}
+        >
+            <button type="submit" className="small" disabled={!!device.report.running || form.processing}>
+                <Icon icon="download" size={15} />
+                {t('device.stage')}
+            </button>
+            <ErrorMessage>{form.errors.action}</ErrorMessage>
+        </form>
+    );
+}
+
 function Confirm({ device, offer: { plan, item }, close }: Props & { offer: Offer; close: () => void }) {
     const { t } = useTranslation();
     const { kind } = device.report;
     const ha = kind === 'home_assistant';
     const impact = item.id === 'core' || item.id === 'os' || item.id === 'supervisor' ? item.id : 'app';
-    const latest = kind === 'opnsense' || (ha && (item.id === 'supervisor' || item.id.startsWith('app:')));
+    const latest =
+        kind === 'opnsense' || kind === 'pfsense' || (ha && (item.id === 'supervisor' || item.id.startsWith('app:')));
+    const externalBackup = kind === 'unraid_ssh' || kind === 'dsm_https';
     const stale = device.report.plan !== plan;
     const form = useForm({
         action: 'upgrade',
@@ -159,6 +181,9 @@ function Confirm({ device, offer: { plan, item }, close }: Props & { offer: Offe
         reboot: item.reboot,
         major: item.major,
         allow_latest: false,
+        backup_confirmed: false,
+        allow_staged: false,
+        staged_version: kind === 'dsm_https' ? '' : null,
         backup_password: ha ? '' : null,
     });
     const blocked =
@@ -166,6 +191,8 @@ function Confirm({ device, offer: { plan, item }, close }: Props & { offer: Offe
         !!device.report.running ||
         form.processing ||
         (ha && !form.data.backup_password) ||
+        (externalBackup && !form.data.backup_confirmed) ||
+        (kind === 'dsm_https' && (!form.data.allow_staged || form.data.staged_version !== item.latest)) ||
         !form.data.confirmed ||
         (latest && !form.data.allow_latest);
     return (
@@ -189,6 +216,7 @@ function Confirm({ device, offer: { plan, item }, close }: Props & { offer: Offe
                 <FirmwareChanges item={item} />
                 {item.major && <p className="notice warn">{t('device.major')}</p>}
                 {kind === 'opnsense' && <p>{t('device.firewall')}</p>}
+                {kind === 'pfsense' && <p className="notice warn">{t('device.pfsense')}</p>}
                 {item.image && (
                     <>
                         <code>
@@ -198,6 +226,50 @@ function Confirm({ device, offer: { plan, item }, close }: Props & { offer: Offe
                     </>
                 )}
                 {kind === 'truenas' && <p>{t('device.storage')}</p>}
+                {kind === 'dsm_https' && (
+                    <>
+                        <p>{t('device.stagedCheck')}</p>
+                        <label>
+                            {t('device.stagedVersion')}
+                            <input
+                                type="text"
+                                required
+                                maxLength={80}
+                                spellCheck={false}
+                                value={form.data.staged_version ?? ''}
+                                onChange={(e) => form.setData('staged_version', e.target.value)}
+                            />
+                        </label>
+                        <ErrorMessage>
+                            {form.data.staged_version &&
+                                form.data.staged_version !== item.latest &&
+                                t('device.stagedMismatch')}
+                        </ErrorMessage>
+                        <label className="toolbar">
+                            <input
+                                type="checkbox"
+                                required
+                                checked={form.data.allow_staged}
+                                onChange={(e) => form.setData('allow_staged', e.target.checked)}
+                            />
+                            {t('device.allowStaged')}
+                        </label>
+                    </>
+                )}
+                {externalBackup && (
+                    <>
+                        <p className="notice warn">{t(`deviceImpact.${kind}`)}</p>
+                        <label className="toolbar">
+                            <input
+                                type="checkbox"
+                                required
+                                checked={form.data.backup_confirmed}
+                                onChange={(e) => form.setData('backup_confirmed', e.target.checked)}
+                            />
+                            {kind === 'unraid_ssh' ? t('device.unraidBackup') : t('device.dsmBackup')}
+                        </label>
+                    </>
+                )}
                 {ha && (
                     <>
                         <p className="notice warn">{t(`deviceImpact.${impact}`)}</p>
@@ -245,9 +317,11 @@ function Updates({ device }: Props) {
                 <DeviceAction device={device} action="scan" />
             </div>
             <p>{t(`deviceGuide.${kind}`)}</p>
-            {!running && !plan && inventory.components.some((c) => c.status === 'ready') && (
-                <p className="notice">{t('device.rescan')}</p>
-            )}
+            {!running &&
+                !plan &&
+                inventory.components.some((c) => ['ready', 'download', 'downloading'].includes(c.status)) && (
+                    <p className="notice">{t('device.rescan')}</p>
+                )}
             <div className="device-components">
                 {inventory.components.map((item) => (
                     <div key={item.id}>
@@ -266,8 +340,13 @@ function Updates({ device }: Props) {
                                               : ''
                                     }
                                 >
-                                    {t(`deviceStatus.${item.status}`)}
+                                    {kind === 'dsm_https' && item.status === 'ready'
+                                        ? t('device.staged')
+                                        : t(`deviceStatus.${item.status}`)}
                                 </span>
+                                {item.status === 'download' && plan && (
+                                    <Download key={plan} device={device} plan={plan} item={item} />
+                                )}
                                 {item.status === 'ready' && plan && (
                                     <button
                                         className="small"

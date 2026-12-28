@@ -130,23 +130,30 @@ export function EditAccess({ device, revision }: AccessEdit) {
     );
 }
 
-function DeviceForm({ kind, close, edit }: { kind: ApplianceKind; close: () => void; edit?: AccessEdit }) {
+function DeviceForm({ kind: initial, close, edit }: { kind: ApplianceKind; close: () => void; edit?: AccessEdit }) {
     const { t } = useTranslation();
-    const { protocol, port } = devices[kind];
-    const ssh = protocol === 'SSH';
     const [verified, setVerified] = useState(false);
     const [revision] = useState(edit?.revision);
     const stale = edit?.revision !== revision;
     const busy = !!edit?.device.report.running;
     const form = useForm({
+        kind: initial,
         label: edit?.device.label ?? '',
         host: edit?.device.host ?? '',
-        port: String(edit?.device.port ?? port),
+        port: String(edit?.device.port ?? devices[initial].port),
         pin: '',
-        username: '',
+        username: initial === 'unraid_ssh' ? 'root' : '',
         secret: '',
         privacy: '',
     });
+    const { kind } = form.data;
+    const ssh = devices[kind].protocol === 'SSH';
+    const modes: ApplianceKind[] =
+        initial === 'unraid' || initial === 'unraid_ssh'
+            ? ['unraid_ssh', 'unraid']
+            : initial === 'dsm' || initial === 'dsm_https'
+              ? ['dsm_https', 'dsm']
+              : [];
     return (
         <form
             autoComplete="off"
@@ -155,7 +162,7 @@ function DeviceForm({ kind, close, edit }: { kind: ApplianceKind; close: () => v
                 if (stale || busy || form.processing || (edit && ssh && !verified)) return;
                 form.transform(({ label, port, ...data }) => ({
                     label,
-                    access: { ...data, kind, port: Number(port) },
+                    access: { ...data, port: Number(port) },
                     ...(edit && ssh ? { confirm_host_key: verified } : {}),
                 }));
                 if (edit && revision) {
@@ -170,6 +177,38 @@ function DeviceForm({ kind, close, edit }: { kind: ApplianceKind; close: () => v
             }}
         >
             {edit && <p>{t('device.replace')}</p>}
+            {modes.length > 0 && (
+                <label>
+                    {t('device.access')}
+                    <select
+                        disabled={form.processing}
+                        value={kind}
+                        onChange={(e) => {
+                            const next = e.target.value as ApplianceKind;
+                            const port = edit && next === initial ? edit.device.port : devices[next].port;
+                            setVerified(false);
+                            form.clearErrors();
+                            form.setData({
+                                label: form.data.label,
+                                host: form.data.host,
+                                kind: next,
+                                port: String(port),
+                                pin: '',
+                                username: next === 'unraid_ssh' ? 'root' : '',
+                                secret: '',
+                                privacy: '',
+                            });
+                        }}
+                    >
+                        {modes.map((mode) => (
+                            <option key={mode} value={mode}>
+                                {devices[mode].protocol} ·{' '}
+                                {mode === 'dsm' || mode === 'unraid' ? t('device.readOnly') : t('device.install')}
+                            </option>
+                        ))}
+                    </select>
+                </label>
+            )}
             <p>{t(`deviceSetup.${kind}`)}</p>
             <div className="grid grid-cols-[minmax(0,1fr)_6rem] gap-3">
                 <label>
@@ -179,7 +218,7 @@ function DeviceForm({ kind, close, edit }: { kind: ApplianceKind; close: () => v
                         readOnly={!!edit}
                         maxLength={253}
                         spellCheck={false}
-                        placeholder={`${kind.replace('_', '')}.lan`}
+                        placeholder={`${kind.replace(/_(ssh|https)$/, '').replace('_', '')}.lan`}
                         value={form.data.host}
                         onChange={(e) => form.setData('host', e.target.value)}
                     />
@@ -188,7 +227,7 @@ function DeviceForm({ kind, close, edit }: { kind: ApplianceKind; close: () => v
                     {t('enroll.port')}
                     <input
                         required
-                        readOnly={!!edit}
+                        readOnly={!!edit && kind === initial}
                         type="number"
                         inputMode="numeric"
                         min={1}
@@ -239,11 +278,13 @@ function DeviceForm({ kind, close, edit }: { kind: ApplianceKind; close: () => v
                 <label>
                     {kind === 'opnsense'
                         ? t('device.secret')
-                        : kind === 'dsm'
-                          ? t('device.auth')
-                          : kind === 'home_assistant'
-                            ? t('device.token')
-                            : t('device.key')}
+                        : kind === 'dsm_https'
+                          ? t('device.dsmPassword')
+                          : kind === 'dsm'
+                            ? t('device.auth')
+                            : kind === 'home_assistant'
+                              ? t('device.token')
+                              : t('device.key')}
                     <input
                         type="password"
                         autoComplete="new-password"
@@ -339,11 +380,14 @@ export function Enrollment({ central, label }: { central: Fleet['central']; labe
                         >
                             <option value="agent">{t('device.agent')}</option>
                             <optgroup label={t('device.direct')}>
-                                {Object.entries(devices).map(([id, device]) => (
-                                    <option key={id} value={id}>
-                                        {device.name} · {device.protocol}
-                                    </option>
-                                ))}
+                                {Object.entries(devices)
+                                    .filter(([id]) => id !== 'unraid' && id !== 'dsm')
+                                    .map(([id, device]) => (
+                                        <option key={id} value={id}>
+                                            {device.name}
+                                            {id !== 'unraid_ssh' && id !== 'dsm_https' && ` · ${device.protocol}`}
+                                        </option>
+                                    ))}
                             </optgroup>
                         </select>
                     </label>

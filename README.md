@@ -78,9 +78,8 @@ production hardware; this is not production validation.
   update rescans and clean `dpkg --audit` results.
 - Direct connections support manual checks and explicitly confirmed updates for
   OPNsense 26.7.x, Home Assistant OS and TrueNAS CE 25.10.x over HTTPS/WSS,
-  and OpenWrt 25.12.x over SSH. There are no automated appliance updates.
-- Unraid, Synology DSM 7 and pfSense CE/Plus are check-only; install their
-  updates using the vendor's tools.
+  OpenWrt 25.12.x over SSH, and experimental Unraid 7 stable, pfSense CE/Plus
+  and DSM 7.2+ within 7.x. There are no automated appliance updates.
 
 1. Open **Add system** and select **Linux with agent** as the system type.
    Under **Installation method**, select **Local files** and copy `install.sh`
@@ -114,7 +113,8 @@ proceeding.
 
 To change access, open **Access → Change credentials** and enter all credentials
 again. Independently verify any certificate fingerprint or SSH host key. The
-device type, host and port stay the same; no job may be running. Kernfyr checks
+host stays the same; no job may be running. Unraid GraphQL can switch to SSH
+and DSM SNMP to HTTPS for updates, including a port change. Kernfyr checks
 the device and its identity before saving. History and backups remain, but any
 open update approval expires: check again before installation. An SSH host-key
 change on the same device requires separate confirmation after verification.
@@ -145,10 +145,24 @@ change on the same device requires separate confirmation after verification.
   systems are not supported. Back up configuration and data separately. An
   official TrueNAS CE VM updated from 25.10.8 to 25.10.10 using the GENERAL
   profile, with reboot, target version and rescan confirmed.
-- **Unraid:** API v4 with `INFO:READ_ANY`; the controller compares the installed
-  version with the stable feed via GET `releases.unraid.net`. This is a hint,
-  not an installation or compatibility check.
-- **Synology DSM 7:** SNMPv3 authPriv with SHA and AES.
+- **Unraid 7 stable (experimental):** Use SSH as root with a verified host key.
+  Unraid checks its license directly with `releases.unraid.net`; Kernfyr does
+  not receive it. Confirm separate USB boot stick and data backups before the
+  update. Kernfyr verifies the plugin and ZIP with SHA-256, adds checks before
+  and after download, and runs the vendor updater without force. This requires
+  a compatible WebGUI plugin queue (tested on 7.4.1). Do not run any other
+  update until the host has rebooted: direct CLI calls can bypass that queue.
+  If blocked, check the license, array, plugins and pending restarts. No agent
+  is installed. API v4 with `INFO:READ_ANY` only compares versions.
+- **Synology DSM 7.2+ within 7.x (experimental):** Use HTTPS and an account
+  permitted to update without interactive sign-in; do not disable 2FA. SNMPv3
+  authPriv with SHA and AES remains check-only. Check first, then approve the
+  download. After interruption, a NAS-acknowledged download can be resumed
+  with a new check. The API cannot guarantee the staged package version: check
+  it in DSM, confirm separate data and configuration backups and drive/pool
+  health, then separately approve installation with the new plan.
+  No force, promotion or unrelated package. A required reboot is checked using
+  uptime.
 - **OpenWrt 25.12.x:** Use SSH with an unencrypted login key, an independently
   verified Ed25519 host key and installed `owut`. Flash requires explicit
   approval, root and default `owut` settings without UCI overrides. Only newer
@@ -161,10 +175,20 @@ change on the same device requires separate confirmation after verification.
   VM was updated from 25.12.6 to 25.12.7 r33553-be3d18fc70; new boot ID,
   host key, target version, current rescan and verified tar.gz download were
   confirmed.
-- **pfSense CE/Plus:** SSH checks can refresh package information and reset
-  upgrade logs; install updates using the vendor's tools. A manual XML backup
-  reads `/cf/conf/config.xml` over SSH. pfSense, DSM and Unraid were tested with
-  simulated devices only; the Unraid version feed was real.
+- **pfSense CE/Plus (experimental):** The narrow regular stable update path
+  requires root over SSH and a verified XML configuration backup. Even after
+  rechecks it requires separate approval of the latest available version; the
+  device reboots. A root check refreshes only package metadata with
+  `pkg-static update`, without resetting logs or upgrading packages; without
+  root it reads only the installed version. After XML backup, `pfSense-upgrade`
+  runs without force but can update pkg and itself before the final plan
+  comparison. After reboot, Kernfyr checks the package set and active packet
+  filter. A manual XML backup reads `/cf/conf/config.xml` over SSH.
+
+No actual Unraid, pfSense or DSM updates or user hardware were tested. In an
+official disposable Unraid 7.4.1 VM without a license, version lookup worked
+and OS installation was blocked. A test plugin exercised the native updater,
+queue lock and stale-version checks. End-to-end tests used simulated devices.
 
 For SSH use a separately verified Ed25519 host key and an unencrypted OpenSSH
 login key; use a restricted account where root is not required. Kernfyr stores

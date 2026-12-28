@@ -69,6 +69,7 @@ type AgentUpdate = { version: string; arch: string; size: number; sha256: string
 type Task =
     | ({ kind: 'agent_update' } & AgentUpdate)
     | { kind: 'appliance_scan' | 'appliance_backup' }
+    | { kind: 'appliance_download'; version: string }
     | { kind: 'appliance_upgrade'; name: string; from: string; to: string }
     | { kind: 'scan' | 'compose_scan' | 'inventory' }
     | { kind: 'upgrade' | 'compose_update' | 'compose_major' | 'install'; plan: string }
@@ -97,13 +98,31 @@ type Host = {
     port: number;
     seen: number;
 };
-export type ApplianceKind = 'opnsense' | 'home_assistant' | 'truenas' | 'unraid' | 'dsm' | 'pfsense' | 'openwrt';
+export type ApplianceKind =
+    | 'opnsense'
+    | 'home_assistant'
+    | 'truenas'
+    | 'unraid'
+    | 'unraid_ssh'
+    | 'dsm'
+    | 'dsm_https'
+    | 'pfsense'
+    | 'openwrt';
 export type Component = {
     id: string;
     name: string;
     installed: string;
     latest: string | null;
-    status: 'unknown' | 'current' | 'ready' | 'pending' | 'blocked' | 'manual' | 'advisory';
+    status:
+        | 'unknown'
+        | 'current'
+        | 'download'
+        | 'downloading'
+        | 'ready'
+        | 'pending'
+        | 'blocked'
+        | 'manual'
+        | 'advisory';
     reboot: boolean;
     major: boolean;
     train: string | null;

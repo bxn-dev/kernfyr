@@ -38,7 +38,9 @@ export const devices = {
     opnsense: { name: 'OPNsense', protocol: 'HTTPS', port: 443 },
     home_assistant: { name: 'Home Assistant OS', protocol: 'WSS', port: 443 },
     truenas: { name: 'TrueNAS CE', protocol: 'WSS', port: 443 },
+    unraid_ssh: { name: 'Unraid', protocol: 'SSH', port: 22 },
     unraid: { name: 'Unraid', protocol: 'HTTPS', port: 443 },
+    dsm_https: { name: 'Synology DSM', protocol: 'HTTPS', port: 5001 },
     dsm: { name: 'Synology DSM', protocol: 'SNMPv3', port: 161 },
     pfsense: { name: 'pfSense', protocol: 'SSH', port: 22 },
     openwrt: { name: 'OpenWrt', protocol: 'SSH', port: 22 },
@@ -53,8 +55,9 @@ export function lastRun(target: System) {
 }
 
 export function deviceUpdates(target: Appliance) {
-    return target.report.inventory.components.filter((item) => ['ready', 'manual', 'advisory'].includes(item.status))
-        .length;
+    return target.report.inventory.components.filter((item) =>
+        ['download', 'downloading', 'ready', 'manual', 'advisory'].includes(item.status),
+    ).length;
 }
 
 export function name(target: System) {
@@ -121,6 +124,8 @@ export function jobTitle({ action }: Job) {
     switch (action.kind) {
         case 'agent_update':
             return i18n.t('tasks.agent_update', { version: action.version });
+        case 'appliance_download':
+            return i18n.t('tasks.appliance_download', { version: action.version });
         case 'appliance_upgrade':
             return i18n.t('tasks.appliance_upgrade', { name: action.name, from: action.from, to: action.to });
         case 'maintenance':
