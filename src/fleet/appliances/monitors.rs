@@ -7,7 +7,7 @@ use hyper::Method;
 use semver::Version;
 use serde_json::{Value, json};
 use tempfile::{Builder, TempDir};
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use uuid::Uuid;
 
@@ -84,20 +84,23 @@ async fn bounded(stream: impl AsyncRead + Unpin, limit: u64) -> Result<Vec<u8>> 
     Ok(result)
 }
 
-async fn run(command: &mut Command, limit: u64) -> Result<(i32, Vec<u8>)> {
+async fn run(command: &mut Command, input: &[u8], limit: u64) -> Result<(i32, Vec<u8>)> {
     let mut child = command
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
         .map_err(|_| Failure::Connection)?;
+    let mut stdin = child.stdin.take().ok_or(Failure::Connection)?;
     let stdout = child.stdout.take().ok_or(Failure::Connection)?;
     let stderr = child.stderr.take().ok_or(Failure::Connection)?;
-    let (output, errors, status) =
-        tokio::try_join!(bounded(stdout, limit), bounded(stderr, TEXT_LIMIT), async {
-            child.wait().await.map_err(|_| Failure::Connection)
-        })?;
+    let (written, output, errors, status) = tokio::try_join!(
+        async move { Ok(stdin.write_all(input).await) },
+        bounded(stdout, limit),
+        bounded(stderr, TEXT_LIMIT),
+        async { child.wait().await.map_err(|_| Failure::Connection) }
+    )?;
     let errors = String::from_utf8_lossy(&errors);
     if errors.contains("Host key verification failed") {
         return Err(Failure::Trust);
@@ -111,6 +114,7 @@ async fn run(command: &mut Command, limit: u64) -> Result<(i32, Vec<u8>)> {
     if !errors.trim().is_empty() {
         return Err(Failure::Failed);
     }
+    written.map_err(|_| Failure::Connection)?;
     Ok((status.code().ok_or(Failure::Failed)?, output))
 }
 
@@ -175,6 +179,7 @@ pub(super) async fn dsm(access: &Access) -> Result<Inventory> {
                 ".1.3.6.1.4.1.6574.1.5.3.0",
                 ".1.3.6.1.4.1.6574.1.5.4.0",
             ]),
+        &[],
         TEXT_LIMIT,
     )
     .await?;
@@ -184,15 +189,18 @@ pub(super) async fn dsm(access: &Access) -> Result<Inventory> {
     dsm_inventory(std::str::from_utf8(&output).map_err(|_| Failure::Invalid)?)
 }
 
+pub(super) fn valid_serial(serial: &str) -> bool {
+    (1..=64).contains(&serial.len())
+        && serial
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        && !serial.eq_ignore_ascii_case("unknown")
+}
+
 fn dsm_inventory(output: &str) -> Result<Inventory> {
     let mut lines = output.lines();
     let serial = lines.next().ok_or(Failure::Invalid)?.trim_matches('"');
-    if !(1..=64).contains(&serial.len())
-        || !serial
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'-')
-        || serial.eq_ignore_ascii_case("unknown")
-    {
+    if !valid_serial(serial) {
         return Err(Failure::Invalid);
     }
     let version = lines.next().ok_or(Failure::Invalid)?.trim_matches('"');
@@ -245,7 +253,12 @@ pub(super) fn valid_ssh(access: &mut Access) -> bool {
     true
 }
 
-async fn ssh_bytes(access: &Access, command: &str, limit: u64) -> Result<(i32, Vec<u8>)> {
+async fn ssh_bytes(
+    access: &Access,
+    command: &str,
+    input: &[u8],
+    limit: u64,
+) -> Result<(i32, Vec<u8>)> {
     let dir = credentials()?;
     let key = dir.path().join("key");
     let known = dir.path().join("known_hosts");
@@ -259,7 +272,6 @@ async fn ssh_bytes(access: &Access, command: &str, limit: u64) -> Result<(i32, V
         .open(&key)
         .await
         .map_err(|_| Failure::Storage)?;
-    use tokio::io::AsyncWriteExt;
     file.write_all(access.secret.as_bytes())
         .await
         .map_err(|_| Failure::Storage)?;
@@ -288,47 +300,31 @@ async fn ssh_bytes(access: &Access, command: &str, limit: u64) -> Result<(i32, V
             .arg("-p")
             .arg(access.port.to_string())
             .args(["-l", &access.username, "--", &access.host, command]),
+        input,
         limit,
     )
     .await
 }
 
 pub(super) async fn ssh(access: &Access, command: &str) -> Result<(i32, String)> {
-    let (code, data) = ssh_bytes(access, command, TEXT_LIMIT).await?;
+    ssh_script(access, command, "").await
+}
+
+pub(super) async fn ssh_script(
+    access: &Access,
+    command: &str,
+    script: &'static str,
+) -> Result<(i32, String)> {
+    let (code, data) = ssh_bytes(access, command, script.as_bytes(), TEXT_LIMIT).await?;
     Ok((code, String::from_utf8(data).map_err(|_| Failure::Invalid)?))
 }
 
 pub(super) async fn configuration(access: &Access, command: &'static str) -> Result<Vec<u8>> {
-    let (code, data) = ssh_bytes(access, command, 8 * 1024 * 1024).await?;
+    let (code, data) = ssh_bytes(access, command, &[], 8 * 1024 * 1024).await?;
     if code != 0 || data.is_empty() {
         return Err(Failure::Backup);
     }
     Ok(data)
-}
-
-pub(super) async fn pfsense(access: &Access, scan: bool) -> Result<Inventory> {
-    let probe = "/bin/sh -c 'cat /etc/version && { test ! -s /etc/versionpatch || cat /etc/versionpatch; }'";
-    let (code, output) = ssh(access, probe).await?;
-    if code != 0 {
-        return Err(Failure::Failed);
-    }
-    let mut lines = output.lines();
-    let mut installed = router_version(lines.next().ok_or(Failure::Invalid)?)?.to_owned();
-    if let Some(patch) = lines.next() {
-        let patch: u32 = patch.parse().map_err(|_| Failure::Invalid)?;
-        if patch != 0 {
-            installed.push_str(&format!("-p{patch}"));
-        }
-    }
-    if lines.next().is_some() {
-        return Err(Failure::Invalid);
-    }
-    let mut item = Component::new("system", "pfSense", &installed);
-    if scan {
-        let (code, output) = ssh(access, "/usr/local/sbin/pfSense-upgrade -d -c").await?;
-        pfsense_check(&mut item, code, &output)?;
-    }
-    Ok(Inventory::new("pfsense", &access.pin, item))
 }
 
 pub(super) fn router_version(version: &str) -> Result<&str> {
@@ -344,50 +340,9 @@ pub(super) fn router_version(version: &str) -> Result<&str> {
     }
 }
 
-fn pfsense_check(item: &mut Component, code: i32, output: &str) -> Result<()> {
-    if code == 75 {
-        return Err(Failure::Busy);
-    }
-    let lower = output.to_ascii_lowercase();
-    if ["error", "failed", "unable", "warning"]
-        .iter()
-        .any(|e| lower.contains(e))
-    {
-        return Err(Failure::Failed);
-    }
-    // A zero exit also covers unavailable repositories and newer local versions.
-    if code == 0 {
-        return Ok(());
-    }
-    let mut candidates = output
-        .lines()
-        .filter_map(|line| line.trim().strip_suffix(" version of pfSense is available"));
-    let next = router_version(candidates.next().ok_or(Failure::Failed)?)?;
-    if code != 2 || candidates.next().is_some() || next == item.installed {
-        return Err(Failure::Invalid);
-    }
-    item.latest = Some(next.into());
-    item.status = Status::Manual;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn pfsense_requires_an_unambiguous_candidate_and_exit_status() {
-        let mut item = Component::new("system", "pfSense", "2.8.0-RELEASE-p1");
-        let offer = "2.8.1-RELEASE version of pfSense is available\n";
-        pfsense_check(&mut item, 0, "Your system is up to date").unwrap();
-        assert!(item.status == Status::Unknown);
-        assert_eq!(pfsense_check(&mut item, 75, ""), Err(Failure::Busy));
-        assert!(pfsense_check(&mut item, 2, &offer.repeat(2)).is_err());
-        assert!(pfsense_check(&mut item, 2, &format!("Failed\n{offer}")).is_err());
-        pfsense_check(&mut item, 2, offer).unwrap();
-        assert!(item.status == Status::Manual);
-        assert_eq!(item.latest.as_deref(), Some("2.8.1-RELEASE"));
-    }
 
     #[test]
     fn dsm_distinguishes_availability_from_a_failed_vendor_check() {

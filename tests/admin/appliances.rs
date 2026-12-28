@@ -3,7 +3,7 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use http_body_util::Full;
+use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper::server::conn::{http1, http2};
 use hyper::service::service_fn;
@@ -90,6 +90,58 @@ impl Device {
         }
     }
 
+    async fn dsm(
+        &self,
+        reply: impl Fn(&std::collections::BTreeMap<String, String>) -> Value,
+    ) -> anyhow::Result<()> {
+        loop {
+            let tls = self.accept().await?;
+            let service = service_fn(|request: Request<Incoming>| async {
+                assert_eq!(request.method(), "POST");
+                assert!(request.uri().query().is_none());
+                assert_eq!(
+                    request.headers()["content-type"],
+                    "application/x-www-form-urlencoded"
+                );
+                let (parts, body) = request.into_parts();
+                let bytes = body.collect().await?.to_bytes();
+                let form: std::collections::BTreeMap<_, _> =
+                    form_urlencoded::parse(&bytes).into_owned().collect();
+                let auth = form["api"] == "SYNO.API.Auth";
+                assert_eq!(
+                    parts.uri.path(),
+                    if auth {
+                        "/webapi/auth.cgi"
+                    } else {
+                        "/webapi/entry.cgi"
+                    }
+                );
+                let data = if auth && form["method"] == "login" {
+                    assert_eq!(form["account"], "update user");
+                    assert_eq!(form["passwd"], format!("{SECRET} +%&Ä"));
+                    assert_eq!(form["enable_syno_token"], "yes");
+                    assert!(!parts.headers.contains_key("x-syno-token"));
+                    json!({"sid":"session+id", "synotoken":"nas-token"})
+                } else {
+                    assert_eq!(form["_sid"], "session+id");
+                    assert_eq!(parts.headers["x-syno-token"], "nas-token");
+                    assert!(!form.contains_key("passwd"));
+                    if auth {
+                        assert_eq!(form["method"], "logout");
+                        json!({})
+                    } else {
+                        reply(&form)
+                    }
+                };
+                let response = json!({"success":true,"data":data});
+                Ok::<_, hyper::Error>(Response::new(Full::new(Bytes::from(response.to_string()))))
+            });
+            http1::Builder::new()
+                .serve_connection(TokioIo::new(tls), service)
+                .await?;
+        }
+    }
+
     async fn websocket(&self, mut reply: impl FnMut(&Value) -> Value) -> anyhow::Result<()> {
         let ha = self.enrollment["access"]["kind"] == "home_assistant";
         loop {
@@ -171,7 +223,7 @@ impl Controller {
     async fn run(&self, url: &str, order: &Value) -> anyhow::Result<Value> {
         let queued = self.post(url, order).await;
         queued.assert_status(202);
-        Ok(timeout(Duration::from_secs(40), async {
+        Ok(timeout(Duration::from_secs(60), async {
             loop {
                 let mut fleet = self.get("/api/fleet").await;
                 let report = &mut fleet["appliances"][0]["report"];
@@ -941,6 +993,146 @@ async fn check_only_unraid_has_no_install_or_backup_route(app: Application) -> a
         c.post(&url, &json!({"action":"scan", "command":"ignored"}))
             .await
             .assert_status(422);
+        Ok(())
+    };
+    tokio::select! { result = server => result, result = test => result }
+}
+
+#[laravel::test(app = application)]
+async fn dsm_separates_download_and_install_and_checks_the_actual_reboot(
+    app: Application,
+) -> anyhow::Result<()> {
+    use std::cell::Cell;
+    const FROM: &str = "DSM 7.3.2-86009 Update 5";
+    const TO: &str = "DSM 7.4.1-90080 Update 1";
+    let c = Controller::new(app).await;
+    let mut device = Device::new("dsm_https", "update user").await?;
+    device.enrollment["access"]["secret"] = json!(format!("{SECRET} +%&Ä"));
+    let staged = Cell::new(true);
+    let interrupted = Cell::new(false);
+    let warning = Cell::new(true);
+    let installed = Cell::new(false);
+    let rebooted = Cell::new(false);
+    let changed = Cell::new(false);
+    let server = device.dsm(|form| {
+        match (form["api"].as_str(), form["method"].as_str(), form["version"].as_str()) {
+            ("SYNO.Core.System","info","1") => json!({
+                "serial":"TEST-SERIAL","firmware_ver":if installed.get() {TO} else {FROM}
+            }),
+            ("SYNO.Core.Upgrade.Server","check","3") if installed.get() => {
+                json!({"update":{"available":false},"promotion":{"available":false}})
+            }
+            ("SYNO.Core.Upgrade.Server","check","3") => json!({
+                "promotion":{"available":true},
+                "update":{
+                    "available":true,"type":"system","reboot":"now","rss_result":"success","version":TO,
+                    "version_details":{"major":7,"minor":4,"micro":1,"buildnumber":90080,"nano":1,"os_name":"DSM"}
+                }
+            }),
+            ("SYNO.Core.Upgrade","basic_status","1") if staged.get() && interrupted.replace(false) => Value::Null,
+            ("SYNO.Core.Upgrade","basic_status","1") if staged.get() => json!({
+                "status":"ready_upgrade","target":"update","allow_upgrade":true,
+                "patch_info":{"upgradetype":"dsm","reboot":"now","changed":changed.get()}
+            }),
+            ("SYNO.Core.Upgrade","basic_status","1") => json!({"status":"none","allow_upgrade":true}),
+            ("SYNO.Core.Upgrade.Server.Download","progress","2") => json!({"status":"none"}),
+            ("SYNO.Core.Upgrade.Server.Download","start","2") => {
+                assert_eq!(form["target"], "\"update\"");
+                assert!(!staged.replace(true));
+                json!({})
+            }
+            ("SYNO.Core.Upgrade","status","1") => {
+                assert_eq!(form["feasibility_check"], "true");
+                json!({"check_type":"none"})
+            }
+            ("SYNO.Core.Upgrade.PreCheck","start","2") => {
+                assert_eq!(form["type"], "\"server\"");
+                json!({"precheck":false, "eulacheck":warning.get()})
+            }
+            ("SYNO.DSM.Info","getinfo","2") => {
+                // First login after the install already reports TO, but it has not rebooted.
+                let booted = installed.get() && rebooted.replace(true);
+                json!({"uptime":if booted {15} else {30000}})
+            }
+            ("SYNO.Core.Upgrade","start","1") => {
+                assert_eq!(form["type"], "\"server\"");
+                assert_eq!(form["force"], "false");
+                assert!(!warning.get() && !changed.get() && staged.replace(false));
+                assert!(!installed.replace(true));
+                json!({})
+            }
+            other => panic!("unexpected DSM call: {other:?}"),
+        }
+    });
+    let test = async {
+        let id = c.enroll(&device).await;
+        let url = format!("/api/appliances/{id}/jobs");
+        let scan = json!({"action":"scan"});
+        let foreign = c.run(&url, &scan).await?;
+        assert_eq!(foreign["inventory"]["components"][0]["status"], "blocked");
+        assert!(foreign["plan"].is_null());
+        staged.set(false);
+        let offer = c.run(&url, &scan).await?;
+        assert_eq!(offer["inventory"]["components"][0]["status"], "download");
+        let download = json!({"action":"download","plan":offer["plan"],"version":TO});
+        let mut order = json!({"action":"upgrade","component":"system","plan":offer["plan"],
+            "confirmed":true,"version":TO,"staged_version":TO,"backup_confirmed":true,"allow_staged":true,
+            "major":true,"reboot":true});
+        c.post(&url, &order).await.assert_status(409);
+        let ready = c.run(&url, &download).await?;
+        assert_eq!(ready["last"]["result"], "success", "{ready}");
+        assert_eq!(ready["inventory"]["components"][0]["status"], "ready");
+        assert!(!installed.get());
+        c.post(&url, &download).await.assert_status(409);
+        c.post(&url, &order).await.assert_status(409);
+        order["plan"] = ready["plan"].clone();
+        for (field, value) in [
+            ("backup_confirmed", json!(false)),
+            ("allow_staged", json!(false)),
+            ("allow_latest", json!(true)),
+            ("reboot", json!(false)),
+            ("major", json!(false)),
+            ("staged_version", json!(FROM)),
+            ("staged_version", Value::Null),
+        ] {
+            let mut invalid = order.clone();
+            invalid[field] = value;
+            c.post(&url, &invalid).await.assert_status(409);
+        }
+        // A confirmed start survives a failed follow-up request. A rescan
+        // must not download again or reuse either prior approval.
+        staged.set(false);
+        let fresh = c.run(&url, &scan).await?;
+        assert_eq!(fresh["inventory"]["components"][0]["status"], "download");
+        let again = json!({"action":"download", "plan":fresh["plan"], "version":TO});
+        interrupted.set(true);
+        let lost = c.run(&url, &again).await?;
+        assert_eq!(lost["last"]["result"], "error");
+        assert_eq!(lost["inventory"]["components"][0]["status"], "downloading");
+        assert!(lost["plan"].is_null());
+        c.post(&url, &again).await.assert_status(409);
+        c.post(&url, &order).await.assert_status(409);
+        let resumed = c.run(&url, &scan).await?;
+        assert_eq!(resumed["inventory"]["components"][0]["status"], "ready");
+        order["plan"] = resumed["plan"].clone();
+        changed.set(true);
+        assert_eq!(c.run(&url, &order).await?["last"]["result"], "error");
+        changed.set(false);
+        order["plan"] = c.run(&url, &scan).await?["plan"].take();
+        assert_eq!(c.run(&url, &order).await?["last"]["result"], "error");
+        assert!(!installed.get());
+        warning.set(false);
+        order["plan"] = c.run(&url, &scan).await?["plan"].take();
+        let result = c.run(&url, &order).await?;
+        assert_eq!(result["last"]["result"], "success", "{result}");
+        assert!(rebooted.get());
+        assert_eq!(result["inventory"]["components"][0]["installed"], TO);
+        c.post(&url, &order).await.assert_status(409);
+        let current = c.run(&url, &scan).await?;
+        assert_eq!(current["inventory"]["components"][0]["status"], "current");
+        assert!(current["plan"].is_null());
+        let json = c.get("/api/history").await.to_string();
+        assert!(!json.contains("session+id") && !json.contains("nas-token"));
         Ok(())
     };
     tokio::select! { result = server => result, result = test => result }

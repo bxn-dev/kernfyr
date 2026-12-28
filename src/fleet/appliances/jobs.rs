@@ -12,7 +12,7 @@ use uuid::Uuid;
 use super::super::{RETENTION, queued};
 use super::{
     Access, Appliance, Component, Failure, Fleet, Inventory, Kind, Result, Status, body,
-    configuration, form_errors, homeassistant, openwrt, opnsense, truenas,
+    configuration, dsm, form_errors, homeassistant, openwrt, opnsense, pfsense, truenas, unraid,
 };
 
 #[derive(Deserialize)]
@@ -21,6 +21,10 @@ enum Order {
     Scan {},
     Backup {
         backup_password: Option<String>,
+    },
+    Download {
+        plan: Uuid,
+        version: String,
     },
     Upgrade {
         plan: Uuid,
@@ -31,6 +35,11 @@ enum Order {
         major: bool,
         #[serde(default)]
         allow_latest: bool,
+        #[serde(default)]
+        backup_confirmed: bool,
+        staged_version: Option<String>,
+        #[serde(default)]
+        allow_staged: bool,
         backup_password: Option<String>,
     },
 }
@@ -55,6 +64,8 @@ enum Action {
     Scan,
     #[serde(rename = "appliance_backup")]
     Backup,
+    #[serde(rename = "appliance_download")]
+    Download { version: String },
     #[serde(rename = "appliance_upgrade")]
     Upgrade {
         name: String,
@@ -66,6 +77,7 @@ enum Action {
 enum Operation {
     Scan,
     Backup,
+    Download,
     FullBackup(String),
     Upgrade {
         index: usize,
@@ -94,6 +106,14 @@ impl Appliance {
                 }
                 _ => Err(Failure::Backup),
             },
+            Order::Download { plan, version }
+                if report.kind == Kind::DsmHttps
+                    && self.plan_at(now()) == Some(plan)
+                    && matches!(report.inventory.components.as_slice(), [item]
+                        if item.status == Status::Download && item.latest.as_ref() == Some(&version)) =>
+            {
+                Ok((Action::Download { version }, Operation::Download))
+            }
             Order::Upgrade {
                 plan,
                 component,
@@ -102,12 +122,11 @@ impl Appliance {
                 reboot,
                 major,
                 allow_latest,
+                backup_confirmed,
+                staged_version,
+                allow_staged,
                 backup_password,
-            } if matches!(
-                report.kind,
-                Kind::HomeAssistant | Kind::Opnsense | Kind::Truenas | Kind::Openwrt
-            ) && self.plan_at(now()) == Some(plan) =>
-            {
+            } if self.plan_at(now()) == Some(plan) => {
                 let (index, item) = report
                     .inventory
                     .components
@@ -121,16 +140,21 @@ impl Appliance {
                             && item.major == major
                     })
                     .ok_or(Failure::Changed)?;
-                // Firmware, Supervisor and apps accept a channel, not a pinned version.
-                let latest_only = report.kind == Kind::Opnsense
+                let latest_only = matches!(report.kind, Kind::Opnsense | Kind::Pfsense)
                     || (report.kind == Kind::HomeAssistant
                         && (item.id == "supervisor" || item.id.starts_with("app:")));
-                if latest_only != allow_latest {
+                let expected_staged = (report.kind == Kind::DsmHttps).then_some(&version);
+                if latest_only != allow_latest
+                    || staged_version.as_ref() != expected_staged
+                    || allow_staged != expected_staged.is_some()
+                {
                     return Err(Failure::Changed);
                 }
                 match (report.kind, &backup_password) {
                     (Kind::HomeAssistant, Some(pw)) if valid_password(pw) => {}
-                    (Kind::Opnsense | Kind::Truenas | Kind::Openwrt, None) => {}
+                    (Kind::Opnsense | Kind::Truenas | Kind::Openwrt | Kind::Pfsense, None) => {}
+                    (Kind::UnraidSsh | Kind::DsmHttps, None) if backup_confirmed => {}
+                    (Kind::Unraid | Kind::Dsm, _) => return Err(Failure::Changed),
                     _ => return Err(Failure::Backup),
                 }
                 Ok((
@@ -231,6 +255,27 @@ impl Worker {
         self.sent = true;
     }
 
+    // Only an acknowledged DSM download may be picked up on a later scan.
+    // Keep the offer and the running job together, also across a restart.
+    pub(super) async fn download_started(&self) -> Result<()> {
+        let id = &self.id;
+        let mut registry = self.fleet.live.lock().await;
+        let device = registry.appliances.get_mut(id).ok_or(Failure::Storage)?;
+        device.report.inventory.components[0].status = Status::Downloading;
+        let report = serde_json::to_string(&device.report).map_err(|_| Failure::Storage)?;
+        let saved = db::query!(
+            "UPDATE targets SET report = {report} WHERE id = {id} AND access IS NOT NULL"
+        )
+        .update()
+        .await
+        .map_err(|_| Failure::Storage)?;
+        if saved != 1 {
+            return Err(Failure::Storage);
+        }
+        registry.revision = Uuid::new_v4();
+        Ok(())
+    }
+
     pub(super) async fn backup_saved(&self, encrypted: Option<String>) -> Result<()> {
         let id = &self.id;
         let at = now();
@@ -255,7 +300,9 @@ impl Worker {
 
     async fn execute(&mut self, operation: Operation) -> Result<Inventory> {
         match operation {
+            Operation::Scan if self.access.kind == Kind::DsmHttps => dsm::scan(self).await,
             Operation::Scan => self.access.read(true).await,
+            Operation::Download => dsm::download(self).await,
             Operation::Backup => configuration::save(self).await,
             Operation::FullBackup(password) => homeassistant::save(self, password).await,
             Operation::Upgrade { index, password } => {
@@ -267,17 +314,20 @@ impl Worker {
                         homeassistant::install(self, &item, password.ok_or(Failure::Backup)?).await
                     }
                     Kind::Truenas => truenas::install(self, &item).await,
-                    _ => Err(Failure::Changed),
+                    Kind::Pfsense => pfsense::install(self, &item).await,
+                    Kind::UnraidSsh => unraid::install(self, &item).await,
+                    Kind::DsmHttps => dsm::install(self, &item).await,
+                    Kind::Unraid | Kind::Dsm => Err(Failure::Changed),
                 }
             }
         }
     }
 
     async fn run(mut self, operation: Operation) {
-        let scan = matches!(operation, Operation::Scan);
+        let scan = matches!(operation, Operation::Scan | Operation::Download);
         let seconds = match operation {
             Operation::Upgrade { .. } => 5400,
-            Operation::FullBackup(_) => 2700,
+            Operation::FullBackup(_) | Operation::Download => 2700,
             Operation::Scan if self.access.kind == Kind::HomeAssistant => 420,
             _ => 240,
         };
@@ -318,11 +368,19 @@ pub(super) async fn finish(
     let (code, detail, inventory) = match result {
         Ok(data) => {
             seen = recorded;
-            if scan && data.components.iter().any(|c| c.status == Status::Ready) {
+            if scan
+                && data
+                    .components
+                    .iter()
+                    .any(|c| matches!(c.status, Status::Ready | Status::Download))
+            {
                 plan = Some(Uuid::new_v4());
             }
             let detail = match &progress.job.action {
                 Action::Scan => "Geräteprüfung abgeschlossen.",
+                Action::Download { .. } => {
+                    "Download abgeschlossen. Prüfe die Paketversion in DSM vor der Installation."
+                }
                 Action::Backup if device.report.kind == Kind::HomeAssistant => {
                     "Vollständiges Backup auf Home Assistant bestätigt."
                 }

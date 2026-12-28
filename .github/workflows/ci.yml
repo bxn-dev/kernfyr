@@ -29,7 +29,8 @@ jobs:
                     exit 1
                   fi
                   bash .github/check-tag.sh
-            - run: shellcheck --severity=warning .github/*.sh docker/*.sh agent/install.sh
+            - run: shellcheck --severity=warning .github/*.sh docker/*.sh agent/install.sh src/fleet/appliances/*.sh
+            - run: php tests/unraid.php
             - run: bash .github/test-tag.sh
             - run: cargo fmt --all -- --check
             - run: cargo clippy --locked --workspace --all-targets -- -D warnings

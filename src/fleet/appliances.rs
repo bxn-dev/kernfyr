@@ -1,11 +1,14 @@
 mod client;
 mod configuration;
+mod dsm;
 mod homeassistant;
 mod jobs;
 mod monitors;
 mod openwrt;
 mod opnsense;
+mod pfsense;
 mod truenas;
+mod unraid;
 
 use std::time::Duration;
 
@@ -29,9 +32,23 @@ enum Kind {
     HomeAssistant,
     Truenas,
     Unraid,
+    UnraidSsh,
     Dsm,
+    DsmHttps,
     Pfsense,
     Openwrt,
+}
+
+impl Kind {
+    fn switches_protocol(self, other: Self) -> bool {
+        matches!(
+            (self, other),
+            (Self::Unraid, Self::UnraidSsh)
+                | (Self::UnraidSsh, Self::Unraid)
+                | (Self::Dsm, Self::DsmHttps)
+                | (Self::DsmHttps, Self::Dsm)
+        )
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -79,10 +96,10 @@ impl Access {
             && self.username.len() <= 256
             && !self.username.chars().any(char::is_control);
         match self.kind {
-            Kind::Pfsense | Kind::Openwrt => return monitors::valid_ssh(self),
+            Kind::Pfsense | Kind::Openwrt | Kind::UnraidSsh => return monitors::valid_ssh(self),
             Kind::Dsm => return monitors::valid_snmp(self),
             Kind::Opnsense if !username || self.username.contains(':') => return false,
-            Kind::Truenas if !username => return false,
+            Kind::Truenas | Kind::DsmHttps if !username => return false,
             Kind::Unraid | Kind::HomeAssistant if !self.username.is_empty() => return false,
             _ => {}
         }
@@ -94,7 +111,11 @@ impl Access {
         }
         self.privacy.is_empty()
             && self.secret.len() <= 8192
-            && self.secret.bytes().all(|c| c.is_ascii_graphic())
+            && if self.kind == Kind::DsmHttps {
+                !self.secret.chars().any(char::is_control)
+            } else {
+                self.secret.bytes().all(|c| c.is_ascii_graphic())
+            }
     }
 
     async fn read(&self, scan: bool) -> Result<Inventory> {
@@ -103,8 +124,10 @@ impl Access {
             Kind::HomeAssistant => homeassistant::read(self, scan).await,
             Kind::Truenas => truenas::read(self, scan).await,
             Kind::Unraid => monitors::unraid(self, scan).await,
+            Kind::UnraidSsh => unraid::read(self, scan).await,
             Kind::Dsm => monitors::dsm(self).await,
-            Kind::Pfsense => monitors::pfsense(self, scan).await,
+            Kind::DsmHttps => dsm::probe(self).await,
+            Kind::Pfsense => pfsense::read(self, scan).await,
             Kind::Openwrt => openwrt::read(self, scan).await,
         }
     }
@@ -197,6 +220,8 @@ impl Inventory {
 enum Status {
     Unknown,
     Current,
+    Download,
+    Downloading,
     Ready,
     Pending,
     Blocked,
@@ -217,6 +242,8 @@ struct Component {
     #[serde(skip_serializing_if = "Option::is_none")]
     image: Option<openwrt::Image>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    release: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     app_running: Option<bool>,
     changes: Vec<opnsense::Change>,
 }
@@ -233,6 +260,7 @@ impl Component {
             major: false,
             train: None,
             image: None,
+            release: None,
             app_running: None,
             changes: Vec::new(),
         }
@@ -259,6 +287,10 @@ enum Failure {
 }
 
 type Result<T> = std::result::Result<T, Failure>;
+
+fn valid_digest(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|c| c.is_ascii_hexdigit())
+}
 
 impl Failure {
     fn message(self) -> &'static str {
@@ -442,18 +474,30 @@ pub(crate) async fn update(
         if device.busy() {
             return Ok(problem(409, "Es läuft bereits ein Auftrag."));
         }
-        if !device.matches(&access) {
+        if !device.matches(&access)
+            && !(device.host == access.host && device.report.kind.switches_protocol(access.kind))
+        {
             return Ok(problem(409, Failure::Changed.message()));
+        }
+        if registry
+            .targets
+            .values()
+            .any(|t| t.host == access.host && t.port == access.port)
+            || registry
+                .appliances
+                .values()
+                .any(|a| a.id != id && a.host == access.host && a.port == access.port)
+        {
+            return Ok(problem(409, "Adresse oder Gerät ist bereits eingerichtet."));
         }
         // Never mix keys in the database if the original APP_KEY is missing.
         let previous = match device.access() {
             Ok(previous) => previous,
             Err(error) => return Ok(problem(409, error.message())),
         };
-        // Only the two SSH integrations use the verified host key as
-        // their device identity. A new login key alone does not change it.
-        let rotating =
-            matches!(access.kind, Kind::Openwrt | Kind::Pfsense) && previous.pin != access.pin;
+        let rotating = matches!(access.kind, Kind::Openwrt | Kind::Pfsense | Kind::UnraidSsh)
+            && previous.kind == access.kind
+            && previous.pin != access.pin;
         if rotating && !confirm_host_key {
             return Ok(problem(
                 409,
@@ -477,7 +521,10 @@ pub(crate) async fn update(
     };
     if device.busy()
         || device.report.last != last
-        || (!rotating_host_key && device.report.inventory.identity != inventory.identity)
+        // Only OpenWrt and pfSense identify the device by its SSH host key.
+        // Unraid must retain its hardware UUID even during key rotation.
+        || (device.report.inventory.identity != inventory.identity
+            && !(rotating_host_key && matches!(access.kind, Kind::Openwrt | Kind::Pfsense)))
     {
         return Ok(problem(409, Failure::Changed.message()));
     }
@@ -492,10 +539,12 @@ pub(crate) async fn update(
     let snapshot = serde_json::to_string(&report)?;
     let pin = &report.inventory.identity;
     let seen = now();
+    let host = &access.host;
+    let port = access.port;
     let saved = db::query!(
-        "UPDATE targets SET label = {label}, access = {encrypted}, pin = {pin}, report = {snapshot}, seen = {seen}
+        "UPDATE targets SET label = {label}, port = {port}, access = {encrypted}, pin = {pin}, report = {snapshot}, seen = {seen}
          WHERE id = {id} AND access IS NOT NULL
-         AND NOT EXISTS (SELECT 1 FROM targets WHERE id != {id} AND pin = {pin})"
+         AND NOT EXISTS (SELECT 1 FROM targets WHERE id != {id} AND (pin = {pin} OR (host = {host} AND port = {port})))"
     ).update().await;
     match saved {
         Ok(1) => {}
@@ -503,6 +552,7 @@ pub(crate) async fn update(
         _ => return Ok(problem(503, Failure::Storage.message())),
     }
     device.label = label;
+    device.port = port;
     device.access = encrypted;
     device.report = report;
     device.seen = seen;

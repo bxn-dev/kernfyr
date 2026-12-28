@@ -105,6 +105,34 @@ impl Endpoint<'_> {
         auth: Option<(&'static str, &str)>,
         body: String,
     ) -> Result<Bytes> {
+        self.send(method, path, auth, "application/json", body)
+            .await
+    }
+
+    pub(super) async fn form(
+        &self,
+        path: &'static str,
+        token: Option<&str>,
+        body: String,
+    ) -> Result<Bytes> {
+        self.send(
+            Method::POST,
+            path,
+            token.map(|token| ("x-syno-token", token)),
+            "application/x-www-form-urlencoded",
+            body,
+        )
+        .await
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        path: &'static str,
+        auth: Option<(&'static str, &str)>,
+        content_type: &'static str,
+        body: String,
+    ) -> Result<Bytes> {
         // OPNsense 26.7 can truncate large HTTP/1.1 package inventories at 64 KiB.
         // Negotiate before sending the request; never replay a POST.
         let stream = timeout(CONNECT, self.tls(b"\x02h2\x08http/1.1"))
@@ -123,7 +151,7 @@ impl Endpoint<'_> {
         };
         // OPNsense parses the advertised JSON even for a bodyless GET.
         if !body.is_empty() {
-            request = request.header(CONTENT_TYPE, "application/json");
+            request = request.header(CONTENT_TYPE, content_type);
         }
         if let Some((key, credential)) = auth {
             let mut value = HeaderValue::from_str(credential).map_err(|_| Failure::Auth)?;
