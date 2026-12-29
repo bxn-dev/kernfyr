@@ -63,23 +63,23 @@ Supported targets and updates:
   are required.
 - **Updates:** APT packages and Docker Compose services.
 
-A Rust agent runs as root on each managed system. APT sources must use the
+On these systems, the Rust agent runs as root. APT sources must use the
 installed release's codename. Proxmox VE and Raspberry Pi OS also require
 their vendor repositories.
 
-The additions below describe the **local development version after 0.6.0**,
-not a release. Device checks used isolated disposable VMs or simulators, not
-production hardware; this is not production validation.
+Kernfyr 0.7.0 adds the following targets. Tests used isolated disposable VMs
+or simulators, not production hardware.
 
 - Agent 0.7.0 adds Proxmox Backup Server 3/4 and OpenMediaVault 7/8: APT
   updates only, without release upgrades or automatic restarts. On Debian 13
   with vendor packages, VM tests updated Proxmox Backup Server 4.2.16-2 to
   4.2.16-3 and OMV APT packages while OMV remained 8.9.6-1. Both had empty
   update rescans and clean `dpkg --audit` results.
-- Direct connections support manual checks and explicitly confirmed updates for
-  OPNsense 26.7.x, Home Assistant OS and TrueNAS CE 25.10.x over HTTPS/WSS,
-  OpenWrt 25.12.x over SSH, and experimental Unraid 7 stable, pfSense CE/Plus
-  and DSM 7.2+ within 7.x. There are no automated appliance updates.
+- [Direct connections](#direct-appliances) support manual checks and explicitly
+  confirmed updates for OPNsense 26.7.x, Home Assistant OS and TrueNAS CE
+  25.10.x over HTTPS/WSS, OpenWrt 25.12.x over SSH, and experimental Unraid 7
+  stable, pfSense CE/Plus and DSM 7.2+ within 7.x. There are no automated
+  appliance updates.
 
 1. Open **Add system** and select **Linux with agent** as the system type.
    Under **Installation method**, select **Local files** and copy `install.sh`
@@ -101,7 +101,7 @@ seconds, the previous version resumes.
 For agents older than 0.6.0, repeat steps 1 and 2 above once. Keep
 `/var/lib/updater-agent` to stay paired.
 
-## Direct appliances (development)
+## Direct appliances
 
 In **Add system**, choose **Connect directly · no agent**, select the type and
 provide its address and credentials. Use normal TLS certificate verification,

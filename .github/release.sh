@@ -46,13 +46,19 @@ bash .github/check-tag.sh
 gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Kernfyr $tag" \
     --generate-notes --notes "Linux amd64 and arm64
 
+**System support**
+
+- Agent 0.7.0 adds APT updates for Proxmox Backup Server 3/4 and OpenMediaVault 7/8.
+- [Connect appliances directly](https://github.com/$GITHUB_REPOSITORY/blob/$tag/README.md#direct-appliances) without an agent: OPNsense, Home Assistant OS, TrueNAS CE and OpenWrt. Updates require manual approval.
+- **Experimental:** Unraid 7, pfSense CE/Plus and Synology DSM 7.2+ within 7.x. Updates on these systems and Home Assistant OS were simulated, not tested on live devices.
+
 **Upgrading**
 
-In your existing Compose project, set the controller image to \`$image@$digest\` and run \`docker compose up -d\`. Keep the storage volume.
+Stop the controller and back up the storage volume. In your existing Compose project, set the controller image to \`$image@$digest\` and run \`docker compose up -d\`. Keep the same volume. The database migrates on startup.
 
 For agents older than 0.6.0, [run the installer once](https://github.com/$GITHUB_REPOSITORY/blob/$tag/README.md#update-an-agent). Keep \`/var/lib/updater-agent\` to stay paired.
 
-For future updates, select a system and open **Agent** to approve the signed update. If the new agent cannot start or reconnect within 90 seconds, the previous version resumes.
+For agents on 0.6.0 or later, select a system and open **Agent** to approve the signed update. If the new agent cannot start or reconnect within 90 seconds, the previous version resumes.
 
 **New installation**
 
